@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="molk-version" content="1798347552">
+  <meta name="molk-version" content="1798349771">
   <script>
 // Keeps Molk up to date. tools/build.py puts this first in Molk.html, apart from the game, so it still works if the game is broken.
 // A newer version from HOME is kept in this browser, and from then on this old file starts that one.
 (() => {
-  const HOME = 'https://raw.githubusercontent.com/gkmaticashton-web/molk/main/Molk.html', MINE = Number('1798347552'), COPY = 'molk-copy', TRIES = 'molk-tries';
+  const HOME = 'https://raw.githubusercontent.com/gkmaticashton-web/molk/main/Molk.html', MINE = Number('1798349771'), COPY = 'molk-copy', TRIES = 'molk-tries';
   const store = {
     get(key) { try { return localStorage.getItem(key); } catch { return null; } },
     set(key, value) { try { localStorage.setItem(key, value); return true; } catch { return false; } },
@@ -131,6 +131,18 @@ dialog::backdrop { background: #11121499; }
 #room-code b { font: 400 1.6rem "Archivo Black", Rubik; letter-spacing: .12em; }
 #people { margin: 0; }
 #people li { padding: .3rem 0; border-top: 2px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#chest { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(480px, 94vw); height: min(560px, 82vh); background: var(--paper); display: flex; flex-direction: column; }
+#chest header { display: flex; justify-content: space-between; align-items: baseline; padding: 1rem 1.2rem .7rem; }
+#chest-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+#chest > p { margin: 0; padding: .6rem 1.2rem; font-size: .85rem; color: var(--muted); border-top: 2px solid var(--line); }
+#chest-list { position: relative; list-style: none; margin: 0; padding: 0 .7rem; flex: 1; overflow: hidden; }
+#chest-list .group { font-weight: 700; color: var(--muted); padding: .7rem .5rem .25rem; }
+#chest-list [role=option] { display: flex; align-items: center; gap: .8rem; padding: .3rem .5rem; cursor: pointer; }
+#chest-list canvas { width: 88px; height: 44px; background: #e3f0ff; flex: none; }
+#chest-list b, #chest-list small { display: block; }
+#chest-list small { color: var(--muted); }
+#chest-list [aria-selected] { background: var(--ink); color: #fff; }
+#chest-list [aria-selected] small { color: #d3d6da; }
 #pause { left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(320px, 92vw); padding: 1.5rem; flex-direction: column; gap: .9rem; }
 [data-screen=game][data-paused] #pause { display: flex; }
 
@@ -165,6 +177,7 @@ dialog::backdrop { background: #11121499; }
 #chat[data-open] #chat-log .old, #chat[data-open] #chat-input { display: block; }
 #chat[data-open] #chat-hint { display: none; }
 #feed { display: grid; gap: .3rem; }
+[data-mode=playground] #banner { top: 16%; }
 #feed p { margin: 0; }
 #prompt { position: absolute; left: 0; right: 0; bottom: 2.1rem; margin: 0; text-align: center; font-size: 1.15rem; font-weight: 700; }
 #keys { white-space: pre-wrap; position: absolute; left: 0; right: 0; bottom: .4rem; margin: 0; text-align: center; font-size: .85rem; }
@@ -234,6 +247,12 @@ dialog::backdrop { background: #11121499; }
     <p id="keys"></p>
   </div>
 
+  <section id="chest" hidden aria-labelledby="chest-title">
+    <header><h2 id="chest-title">Weapon chest</h2><span id="chest-count"></span></header>
+    <ul id="chest-list" role="listbox" aria-labelledby="chest-title"></ul>
+    <p>W S or scroll: choose. A D: next kind. Space: take it. Esc: close.</p>
+  </section>
+
   <aside id="lobby">
     <h2 id="room-name"></h2>
     <p id="room-code"></p>
@@ -261,35 +280,15 @@ import { Peer } from 'peerjs';
 
 // ---- js/rules/chat.js ----
 const $rules_chat = (() => {
-// The chat. Whatever starts with / is a command, which only the one who typed it gets an answer to.
+// The chat: everyone in the room sees every message.
 const LONGEST = 120;
 const MANY = 5, WITHIN = 5; // messages, seconds
-
-// What a command turns on and off, and what it says then
-const COMMANDS = {
-  admingun: ['armed', 'You have a rocket launcher! Space shoots.', 'You put the rocket launcher away.'],
-  overpowered: ['fast', 'No more cooldown! The rocket launcher (/admingun) shoots as fast as you can press Space.', 'The rocket launcher has its cooldown back.'],
-  mirror: ['mirror', 'You have a forcefield! Rockets go back to whoever shot them.', 'Your forcefield is off.'],
-  brexit: ['brexit', 'Your slide is razor sharp! Slide into somebody.', 'Your slide is harmless again.'],
-};
-function command(room, p, name) {
-  if (!Object.hasOwn(COMMANDS, name)) return `There is no command /${name}`;
-  if (room.playing) return `/${name} only works in the lobby.`;
-  const [what, on, off] = COMMANDS[name];
-  p[what] = !p[what];
-  return p[what] ? `${on} Type /${name} again to stop.` : off;
-}
 
 function say(room, p, text) {
   const words = typeof text === 'string' ? text.replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, LONGEST) : '';
   if (!words) return;
-  const answer = (note) => p.send({ t: 'chat', text: note });
-  if (words[0] === '/') {
-    answer(command(room, p, words.slice(1).split(' ')[0].toLowerCase()));
-    return;
-  }
   p.said = (p.said ?? []).filter((t) => t > room.clock - WITHIN);
-  if (p.said.length >= MANY) { answer('Not so fast! Wait a moment.'); return; }
+  if (p.said.length >= MANY) { p.send({ t: 'chat', text: 'Not so fast! Wait a moment.' }); return; }
   p.said.push(room.clock);
   room.send({ t: 'chat', id: p.id, name: p.name, text: words });
 }
@@ -345,9 +344,103 @@ const TEAMS = {
 return { INK, TEAMS };
 })();
 
+// ---- js/playground/looks.js ----
+const $playground_looks = (() => {
+// What guns and the things they shoot look like. Everything in metres, pointing right, y up. No pictures: a few flat shapes each.
+const INK = '#17191f', { PI, sin, cos } = Math;
+const tools = (g) => {
+  const flat = (fill, ...p) => { g.fillStyle = fill; g.beginPath(); for (let i = 0; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]); g.closePath(); g.fill(); };
+  const box = (fill, x, y, w, h) => { g.fillStyle = fill; g.fillRect(x, y, w, h); };
+  const disc = (fill, x, y, r, n = 14) => { g.fillStyle = fill; g.beginPath(); for (let i = 0; i < n; i++) g.lineTo(x + cos((i / n) * 2 * PI) * r, y + sin((i / n) * 2 * PI) * r); g.closePath(); g.fill(); };
+  const line = (color, width, ...p) => { g.strokeStyle = color; g.lineWidth = width; g.beginPath(); for (let i = 0; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]); g.stroke(); };
+  return { flat, box, disc, line };
+};
+
+const GUN = { // a: the body, b: the second color
+  pistol({ flat, box }, a, b) { box(a, -0.05, 0, 0.42, 0.1); flat(b, -0.05, 0.02, 0.07, 0.02, 0.02, -0.18, -0.1, -0.18); box(b, 0.1, -0.04, 0.12, 0.05); box('#ffffff55', -0.05, 0.075, 0.42, 0.025); },
+  revolver({ flat, box, disc }, a, b) { box(a, 0.05, 0.01, 0.5, 0.075); disc(a, 0.06, 0.03, 0.095, 8); disc(INK, 0.06, 0.03, 0.04, 6); flat(b, -0.1, 0.06, 0.02, 0, -0.04, -0.2, -0.18, -0.17); box(INK, 0.5, 0.085, 0.03, 0.04); },
+  twin(t, a, b) { GUN.pistol(t, a, b); t.box(a, 0.03, 0.15, 0.4, 0.09); t.box(b, 0.03, 0.15, 0.1, 0.09); },
+  smg({ flat, box }, a, b) { box(a, -0.12, -0.02, 0.5, 0.14); box(b, 0.36, 0.02, 0.2, 0.06); box(b, 0.12, -0.26, 0.09, 0.26); flat(a, -0.1, 0, 0, 0, -0.04, -0.17, -0.14, -0.17); box(b, -0.32, 0.06, 0.22, 0.04); },
+  rifle({ flat, box }, a, b) { box(a, -0.15, -0.03, 0.7, 0.14); box(b, 0.5, 0.01, 0.42, 0.055); flat(a, -0.15, 0.1, -0.5, 0.05, -0.5, -0.13, -0.15, -0.03); flat(b, 0.12, -0.02, 0.24, -0.02, 0.33, -0.25, 0.2, -0.27); box(b, 0, 0.11, 0.24, 0.05); flat(b, -0.08, -0.02, 0.02, -0.02, -0.03, -0.18, -0.13, -0.18); box('#ffffff33', -0.15, 0.07, 0.7, 0.03); },
+  shotgun({ flat, box }, a, b) { box(a, -0.1, 0.03, 1.02, 0.065); box(a, 0, -0.045, 0.8, 0.055); box(b, 0.3, -0.075, 0.28, 0.1); flat(b, -0.05, 0.09, -0.55, 0.02, -0.55, -0.16, -0.1, -0.05); },
+  double({ flat, box }, a, b) { box(a, -0.08, 0.05, 0.78, 0.075); box(a, -0.08, -0.04, 0.78, 0.075); box(INK, 0.66, 0.065, 0.05, 0.045); box(INK, 0.66, -0.025, 0.05, 0.045); flat(b, -0.05, 0.12, -0.5, 0.02, -0.5, -0.17, -0.08, -0.05); },
+  sniper({ flat, box, disc }, a, b) { box(a, -0.15, -0.03, 0.65, 0.12); box(b, 0.45, 0.015, 0.8, 0.045); box(b, 1.2, -0.005, 0.12, 0.085); flat(a, -0.15, 0.09, -0.55, 0.06, -0.55, -0.14, -0.15, -0.03); box(INK, 0, 0.13, 0.36, 0.08); disc('#1fb6ff', 0.37, 0.17, 0.045, 8); flat(b, 0.62, 0.01, 0.66, 0.01, 0.74, -0.24, 0.7, -0.24); },
+  minigun({ box, disc }, a, b) { box(a, -0.25, -0.12, 0.42, 0.28); for (const y of [-0.1, -0.03, 0.04, 0.11]) box(y === 0.04 ? a : b, 0.15, y, 0.85, 0.045); box(a, 0.38, -0.12, 0.06, 0.29); box(a, 0.88, -0.12, 0.06, 0.29); disc(b, -0.08, -0.2, 0.15, 10); box(INK, -0.2, 0.16, 0.24, 0.05); },
+  tube({ flat, box }, a, b) { flat(a, -0.55, -0.12, -0.4, -0.075, 0.62, -0.075, 0.62, 0.075, -0.4, 0.075, -0.55, 0.12); box('#ffffff33', -0.4, 0.025, 1.02, 0.045); flat(b, 0.62, -0.11, 0.74, -0.09, 0.95, 0, 0.74, 0.09, 0.62, 0.11); flat(INK, 0.1, 0.075, 0.3, 0.075, 0.28, 0.17, 0.14, 0.17); flat(INK, 0.05, -0.07, 0.15, -0.07, 0.1, -0.24, 0, -0.24); },
+  drum({ flat, box, disc }, a, b) { box(b, -0.1, -0.01, 0.3, 0.12); disc(a, 0.2, 0.02, 0.18, 10); for (let i = 0; i < 6; i++) disc(INK, 0.2 + cos(i * 1.047) * 0.11, 0.02 + sin(i * 1.047) * 0.11, 0.035, 6); box(a, 0.35, -0.04, 0.42, 0.14); box(INK, 0.74, -0.06, 0.05, 0.18); flat(b, -0.1, 0.1, -0.48, 0.03, -0.48, -0.13, -0.1, -0.02); },
+  pod({ box, disc }, a, b) { box(a, -0.4, -0.17, 1.05, 0.36); box('#ffffff40', -0.4, 0.12, 1.05, 0.05); for (const y of [-0.08, 0.09]) { box(INK, 0.62, y - 0.065, 0.05, 0.13); disc(b, 0.68, y, 0.055, 8); } box(b, -0.2, -0.17, 0.08, 0.36); box(INK, 0, -0.32, 0.09, 0.16); },
+  mortar({ flat, box }, a, b) { flat(a, -0.4, -0.2, 0.75, -0.17, 0.75, 0.17, -0.4, 0.2); box(b, 0.68, -0.21, 0.1, 0.42); box(b, -0.1, -0.2, 0.07, 0.4); flat(b, -0.55, -0.12, -0.4, -0.2, -0.4, 0.2, -0.55, 0.12); box(INK, 0.77, -0.14, 0.03, 0.28); },
+  radio({ box, disc, line }, a, b) { box(a, 0, -0.14, 0.3, 0.36); line(INK, 0.03, 0.05, 0.2, -0.02, 0.6); disc(b, -0.02, 0.6, 0.045, 8); box(INK, 0.05, 0.03, 0.2, 0.12); disc(b, 0.15, -0.06, 0.055, 8); },
+  nuke({ flat, box, disc }, a, b) { box(b, -0.5, -0.1, 0.85, 0.2); flat(a, 0.3, -0.12, 0.45, -0.24, 0.85, -0.24, 1.08, 0, 0.85, 0.24, 0.45, 0.24, 0.3, 0.12); disc(INK, 0.66, 0, 0.13, 12); for (let i = 0; i < 3; i++) { const q = i * 2.094 + 0.52; flat(a, 0.66, 0, 0.66 + cos(q) * 0.12, sin(q) * 0.12, 0.66 + cos(q + 1) * 0.12, sin(q + 1) * 0.12); } box(INK, 0, -0.26, 0.09, 0.18); },
+  ray({ flat, box, disc, line }, a, b) { flat(a, -0.12, 0, 0.02, 0.15, 0.3, 0.13, 0.4, 0.05, 0.3, -0.03, 0, -0.05); for (const [x, r] of [[0.42, 0.13], [0.53, 0.1], [0.63, 0.07]]) box(b, x, 0.05 - r, 0.035, r * 2); line(b, 0.035, 0.38, 0.05, 0.75, 0.05); disc(b, 0.78, 0.05, 0.05, 8); flat(INK, -0.08, 0, 0.05, -0.03, 0, -0.21, -0.13, -0.19); flat(b, 0, 0.15, 0.1, 0.15, -0.06, 0.29); disc('#ffffffaa', 0.14, 0.08, 0.035, 8); },
+  laser({ flat, box }, a, b) { flat(a, -0.45, 0.08, -0.1, 0.13, 0.5, 0.11, 0.72, 0.03, 0.5, -0.05, -0.1, -0.06, -0.45, -0.12); box(b, 0, 0.03, 0.5, 0.04); box(INK, 0.68, 0, 0.16, 0.06); box(b, 0.82, 0, 0.04, 0.06); flat(INK, 0, -0.05, 0.1, -0.05, 0.05, -0.2, -0.05, -0.2); box(INK, 0.05, 0.13, 0.2, 0.05); },
+  rail({ box, disc }, a, b) { box(a, -0.45, -0.1, 0.5, 0.24); box(a, 0, 0.07, 1.15, 0.07); box(a, 0, -0.09, 1.15, 0.07); for (let i = 0; i < 6; i++) box(b, 0.08 + i * 0.18, -0.02, 0.09, 0.09); disc(b, -0.22, 0.02, 0.08, 8); box(INK, -0.12, -0.26, 0.09, 0.17); },
+  coil({ flat, box, disc }, a, b) { box(a, -0.3, -0.07, 0.45, 0.18); box(INK, 0.15, 0, 0.5, 0.045); for (let i = 0; i < 4; i++) box(b, 0.2 + i * 0.11, -0.12 + i * 0.012, 0.05, 0.28 - i * 0.024); disc(b, 0.75, 0.02, 0.11, 12); disc('#ffffff', 0.77, 0.05, 0.04, 8); flat(INK, -0.15, -0.06, -0.04, -0.06, -0.09, -0.23, -0.2, -0.23); },
+  crystal({ flat, box }, a, b) { box(INK, -0.4, -0.06, 0.5, 0.14); flat(a, 0.05, -0.14, 0.45, -0.1, 0.9, 0.01, 0.45, 0.14, 0.05, 0.17); flat(b, 0.05, 0.02, 0.45, 0.02, 0.9, 0.01, 0.45, 0.14, 0.05, 0.17); flat('#ffffff99', 0.15, 0.1, 0.45, 0.09, 0.7, 0.04, 0.3, 0.05); flat(INK, -0.15, -0.05, -0.04, -0.05, -0.09, -0.22, -0.2, -0.22); },
+  tank({ flat, box, disc }, a, b) { box(INK, -0.1, -0.02, 0.8, 0.08); flat(INK, 0.68, -0.06, 0.85, -0.09, 0.85, 0.13, 0.68, 0.1); box(a, -0.4, -0.26, 0.42, 0.24); disc(a, -0.4, -0.14, 0.12, 10); disc(a, 0.02, -0.14, 0.12, 10); box(b, -0.26, -0.26, 0.07, 0.24); disc(b, 0.9, 0.02, 0.05, 6); flat(INK, 0.1, 0, 0.2, 0, 0.16, -0.18, 0.07, -0.18); },
+  horn({ flat, box, disc }, a, b) { box(a, -0.4, -0.08, 0.5, 0.2); flat(a, 0.08, -0.07, 0.75, -0.24, 0.75, 0.28, 0.08, 0.11); flat(b, 0.75, -0.24, 0.84, -0.27, 0.84, 0.31, 0.75, 0.28); disc(b, -0.15, 0.02, 0.07, 10); box(b, 0.3, -0.12, 0.05, 0.28); flat(INK, -0.12, -0.07, 0, -0.07, -0.05, -0.25, -0.17, -0.25); },
+  magnet({ box }, a, b) { box(INK, -0.4, -0.05, 0.5, 0.13); box(a, 0.1, -0.2, 0.16, 0.44); box(a, 0.2, 0.12, 0.36, 0.12); box(a, 0.2, -0.2, 0.36, 0.12); box(b, 0.56, 0.12, 0.14, 0.12); box(b, 0.56, -0.2, 0.14, 0.12); box(INK, -0.18, -0.24, 0.09, 0.2); },
+  bow({ flat, box, line }, a, b) { box(a, -0.45, -0.04, 1.1, 0.09); line(b, 0.055, 0.42, 0.42, 0.6, 0.24, 0.64, 0, 0.6, -0.24, 0.42, -0.42); line('#e8edf5', 0.015, 0.42, 0.42, 0.05, 0.03, 0.42, -0.42); flat('#aab4c4', 0.66, 0.07, 0.84, 0.03, 0.66, -0.02); flat(a, -0.1, -0.03, 0, -0.03, -0.05, -0.2, -0.15, -0.2); },
+  saw({ box, disc, flat }, a, b) { box(a, -0.4, -0.09, 0.7, 0.2); disc(b, 0.55, 0.02, 0.25, 10); disc('#dfe7f2', 0.55, 0.02, 0.15, 12); disc(INK, 0.55, 0.02, 0.05, 8); box(a, 0.25, 0.09, 0.3, 0.06); flat(INK, -0.15, -0.08, -0.04, -0.08, -0.09, -0.26, -0.2, -0.26); },
+  harpoon({ box, flat, disc }, a, b) { box(a, -0.4, -0.08, 0.95, 0.18); disc(INK, -0.1, -0.13, 0.12, 10); disc('#c98a3c', -0.1, -0.13, 0.07, 10); box(b, 0.5, 0, 0.45, 0.04); flat(b, 0.92, 0.1, 1.15, 0.02, 0.92, -0.06, 0.98, 0.02); },
+  throw({ flat, box }, a, b) { box(b, -0.08, -0.05, 0.14, 0.12); flat(a, 0.05, -0.03, 0.1, 0.3, 0.02, 0.42, -0.06, 0.4, 0, 0.27, -0.05, -0.03); },
+  banana({ flat }, a, b) { flat(a, -0.15, -0.16, 0, -0.18, 0.02, 0, 0.12, 0.08, 0.5, 0.06, 0.52, 0.14, 0.15, 0.2, -0.04, 0.12, -0.1, -0.02); flat(b, 0.5, 0.06, 0.58, 0.09, 0.57, 0.14, 0.52, 0.14); flat('#ffffff66', 0.02, 0.1, 0.15, 0.16, 0.45, 0.12, 0.15, 0.13); },
+  disco({ box, disc, flat }, a, b) { box(b, -0.4, -0.07, 0.6, 0.17); disc(a, 0.42, 0.02, 0.27, 16); for (const [x, y, c] of [[-0.12, 0.1, b], [0.08, 0.12, '#1fb6ff'], [0, -0.03, '#ffc61a'], [-0.1, -0.12, '#16a34a'], [0.13, -0.08, b]]) box(c, 0.38 + x, y - 0.02, 0.08, 0.08); flat(INK, -0.15, -0.06, -0.04, -0.06, -0.09, -0.24, -0.2, -0.24); },
+};
+function drawGun(g, look) { GUN[look.kind](tools(g), look.a, look.b); }
+const KINDS = Object.keys(GUN);
+
+const ART = { // t: seconds, for whatever moves; s: the shot
+  tracer: ({ flat }, c) => { flat(c, -0.9, 0, 0, -0.045, 0.1, 0, 0, 0.045); flat('#ffffff', -0.25, 0, 0, -0.02, 0.08, 0, 0, 0.02); },
+  bolt: ({ flat }, c) => { flat(c, -0.5, -0.06, 0.2, -0.06, 0.3, 0, 0.2, 0.06, -0.5, 0.06); flat('#ffffff', -0.35, -0.02, 0.2, -0.02, 0.2, 0.02, -0.35, 0.02); },
+  rocket: ({ flat }, c, t) => { const f = 0.5 + 0.25 * sin(t * 70); flat('#ff7a1a', -0.3, -0.1, -0.3, 0.1, -0.35 - f, 0); flat('#ffe08a', -0.3, -0.05, -0.3, 0.05, -0.3 - f * 0.5, 0); flat(INK, -0.32, -0.2, -0.12, -0.08, -0.12, 0.08, -0.32, 0.2); flat('#3a3d45', -0.3, -0.08, 0.16, -0.08, 0.16, 0.08, -0.3, 0.08); flat(c, 0.12, -0.12, 0.42, 0, 0.12, 0.12); },
+  grenade: ({ disc, box }, c, t, s) => { disc(c, 0, 0, s.r * 1.15, 9); box(INK, -s.r * 0.35, s.r * 0.7, s.r * 0.7, s.r * 0.7); if (s.fuse && s.fuse - s.age < 0.5 && sin(t * 40) > 0) disc('#ffffff', 0, 0, s.r * 0.8, 9); },
+  sticky: ({ flat, disc }, c, t, s) => { for (let i = 0; i < 6; i++) { const a = i * 1.047; flat(c, cos(a - 0.3) * 0.13, sin(a - 0.3) * 0.13, cos(a) * 0.27, sin(a) * 0.27, cos(a + 0.3) * 0.13, sin(a + 0.3) * 0.13); } disc(INK, 0, 0, 0.16, 10); disc(sin(t * (8 + s.age * 20)) > 0 ? '#ffffff' : c, 0, 0, 0.07, 8); },
+  mine: ({ box, disc }, c, t) => { box(INK, -0.26, -0.06, 0.52, 0.12); box('#6b7280', -0.18, 0.04, 0.36, 0.06); disc(sin(t * 6) > 0.4 ? c : '#5a1512', 0, 0.12, 0.05, 8); },
+  shell: ({ flat, box }, c) => { flat(c, -0.3, -0.12, 0.12, -0.14, 0.36, 0, 0.12, 0.14, -0.3, 0.12); flat('#f5261b', 0.16, -0.12, 0.36, 0, 0.16, 0.12); flat(INK, -0.42, -0.2, -0.25, -0.1, -0.25, 0.1, -0.42, 0.2); box('#ffffff33', -0.3, 0.04, 0.42, 0.05); },
+  nuke: ({ flat, disc }, c) => { flat(INK, -0.62, -0.28, -0.35, -0.1, -0.35, 0.1, -0.62, 0.28); flat(c, -0.45, -0.14, 0, -0.27, 0.35, -0.22, 0.58, 0, 0.35, 0.22, 0, 0.27, -0.45, 0.14); disc(INK, 0.05, 0, 0.14, 12); disc(c, 0.05, 0, 0.05, 8); },
+  ring: ({ line }, c, t) => { for (let i = 0; i < 3; i++) { const r = 0.32 - i * 0.07, x = -i * 0.22, p = []; for (let k = 0; k <= 12; k++) p.push(x + cos(k * 0.5236) * r * 0.45, sin(k * 0.5236) * r * (1 + 0.1 * sin(t * 30 + i))); line(i ? c : '#eaffef', 0.05, ...p); } },
+  orb: ({ disc }, c, t, s) => { disc(`${c}55`, 0, 0, s.r * (1.7 + 0.2 * sin(t * 30)), 16); disc(c, 0, 0, s.r * 1.1, 12); disc('#ffffff', s.r * 0.2, s.r * 0.2, s.r * 0.5, 10); },
+  dark: ({ disc }, c, t, s) => { disc(`${c}88`, 0, 0, s.r * (1.8 + 0.2 * sin(t * 25)), 16); disc(INK, 0, 0, s.r * 1.2, 14); },
+  ball: ({ disc }, c, t, s) => { disc(c, 0, 0, s.r * 1.2, 10); disc('#ffffff88', 0.03, 0.03, s.r * 0.4, 6); },
+  drop: ({ flat }, c) => flat(c, -0.3, 0, 0, -0.1, 0.12, 0, 0, 0.1),
+  flame: ({ disc }, c, t, s) => { const k = s.age / 0.55, r = 0.1 + k * 0.36; disc(k < 0.3 ? '#ffe08a' : k < 0.65 ? c : '#f5261bbb', 0, 0, r, 7); if (k < 0.6) disc('#fff4c2', 0, 0, r * 0.45, 6); },
+  fireball: ({ disc, flat }, c, t, s) => { flat('#ffb02e', -s.r * (2.6 + sin(t * 40) * 0.5), 0, 0, -s.r, 0, s.r); disc(c, 0, 0, s.r * 1.1, 10); disc('#ffe08a', s.r * 0.15, 0, s.r * 0.6, 9); },
+  spike: ({ flat }, c) => { flat(c, -0.35, -0.07, 0.35, 0, -0.35, 0.07); flat('#ffffff', -0.35, 0.02, 0.35, 0, -0.35, 0.07); },
+  meteor: ({ disc, flat }, c, t, s) => { flat('#ff7a1acc', -2.4 - sin(t * 40) * 0.3, 0, -0.1, -0.8, -0.1, 0.8); flat('#ffd23ecc', -1.5, 0, 0, -0.55, 0, 0.55); disc(c, 0, 0, s.r, 9); disc('#3a2418', 0.2, 0.2, 0.18, 7); disc('#3a2418', -0.25, -0.2, 0.14, 7); },
+  arrow: ({ box, flat }, c) => { box(c, -0.5, -0.02, 0.8, 0.04); flat('#aab4c4', 0.28, -0.07, 0.48, 0, 0.28, 0.07); flat('#f5261b', -0.55, -0.08, -0.36, 0, -0.55, 0.08, -0.45, 0); },
+  nail: ({ box }, c) => { box(c, -0.18, -0.02, 0.36, 0.04); box(c, -0.2, -0.06, 0.04, 0.12); },
+  saw: ({ disc, flat }, c, t, s) => { for (let i = 0; i < 10; i++) { const a = i * 0.628; flat(INK, cos(a) * s.r * 0.8, sin(a) * s.r * 0.8, cos(a + 0.25) * s.r * 1.25, sin(a + 0.25) * s.r * 1.25, cos(a + 0.5) * s.r * 0.8, sin(a + 0.5) * s.r * 0.8); } disc(c, 0, 0, s.r * 0.95, 16); disc(INK, 0, 0, s.r * 0.25, 8); disc('#ffffff66', s.r * 0.4, s.r * 0.3, s.r * 0.2, 6); },
+  star: ({ flat, disc }, c) => { for (let i = 0; i < 4; i++) { const a = i * PI / 2; flat(c, cos(a - 0.7) * 0.07, sin(a - 0.7) * 0.07, cos(a) * 0.23, sin(a) * 0.23, cos(a + 0.7) * 0.07, sin(a + 0.7) * 0.07); } disc('#ffffff', 0, 0, 0.035, 6); },
+  harpoon: ({ box, flat }, c) => { box(c, -0.6, -0.025, 0.9, 0.05); flat(c, 0.25, -0.12, 0.6, 0, 0.25, 0.12, 0.33, 0); },
+  boomerang: ({ flat }, c) => { flat(c, -0.32, 0.22, -0.24, 0.3, 0.12, 0.08, 0.3, -0.26, 0.2, -0.32, 0, -0.06); flat('#ffffff77', -0.28, 0.25, 0.05, 0.06, 0.02, 0.02); },
+  axe: ({ box, flat }, c) => { box('#8a5a2b', -0.35, -0.03, 0.65, 0.06); flat(c, 0.12, 0.03, 0.05, 0.27, 0.2, 0.31, 0.36, 0.25, 0.28, 0.03); flat('#ffffff99', 0.05, 0.27, 0.2, 0.31, 0.36, 0.25, 0.2, 0.25); },
+  disc: ({ disc }, c, t, s) => { disc(c, 0, 0, s.r * 1.2, 14); disc('#ffffff', 0, 0, s.r * 0.75, 14); disc(c, s.r * 0.2, 0, s.r * 0.4, 8); },
+  crescent: ({ flat }, c) => { const p = []; for (let i = -6; i <= 6; i++) p.push(cos(i * 0.22) * 0.9 - 0.7, sin(i * 0.22) * 0.95); for (let i = 6; i >= -6; i--) p.push(cos(i * 0.22) * 0.65 - 0.7, sin(i * 0.22) * 0.95); flat(c, ...p); flat('#ffffff', 0.2, 0, 0.12, -0.35, 0.05, 0, 0.12, 0.35); },
+  chicken: ({ disc, flat, box, line }, c, t) => { const k = sin(t * 30) * 0.08; line('#ff9f1a', 0.04, -0.04, -0.12, -0.04 + k, -0.3); line('#ff9f1a', 0.04, 0.06, -0.12, 0.06 - k, -0.3); disc(c, 0, 0, 0.2, 10); flat(c, -0.12, 0.05, -0.36, 0.22, -0.2, -0.05); disc(c, 0.17, 0.2, 0.12, 9); flat('#ff9f1a', 0.27, 0.22, 0.4, 0.18, 0.27, 0.14); flat('#f5261b', 0.1, 0.3, 0.13, 0.4, 0.18, 0.32, 0.22, 0.39, 0.25, 0.28); box(INK, 0.19, 0.21, 0.035, 0.035); flat('#dfe4ec', -0.1, 0.04, 0.08, 0.04, -0.06, -0.09 + k); },
+  banana: ({ flat }, c) => { flat(c, -0.3, 0.1, -0.12, -0.08, 0.12, -0.08, 0.3, 0.1, 0.12, 0.05, -0.12, 0.05); flat('#8a5a2b', 0.28, 0.08, 0.36, 0.16, 0.3, 0.17); },
+  bee: ({ disc, box, flat }, c, t) => { const k = sin(t * 90) * 0.08; flat('#ffffffbb', -0.05, 0.05, -0.12, 0.24 + k, 0.06, 0.2 + k, 0.03, 0.05); disc(c, 0, 0, 0.12, 9); box(INK, -0.05, -0.1, 0.035, 0.2); box(INK, 0.02, -0.11, 0.035, 0.22); flat(INK, -0.11, -0.02, -0.2, 0, -0.11, 0.02); },
+  bubble: ({ disc, line }, c, t, s) => { disc(`${c}44`, 0, 0, s.r, 16); const p = []; for (let i = 0; i <= 16; i++) p.push(cos(i * 0.3927) * s.r, sin(i * 0.3927) * s.r); line(c, 0.03, ...p); disc('#ffffffcc', s.r * 0.4, s.r * 0.4, s.r * 0.16, 6); },
+  paper: ({ box }, c) => box(c, -0.09, -0.05, 0.18, 0.1),
+  spark: ({ disc, flat }, c, t, s) => { flat(`${c}88`, -0.5, 0, 0, -0.05, 0, 0.05); disc(c, 0, 0, 0.09 * (1.2 - s.age), 6); },
+  piano: ({ box, flat }, c) => { flat(c, -1, 0.6, 0.9, 0.6, 1, 0.1, 1, -0.35, -1, -0.35); box('#ffffff', -0.85, -0.05, 1.7, 0.18); for (let i = 0; i < 11; i++) box(c, -0.76 + i * 0.15, 0.03, 0.06, 0.1); for (const x of [-0.9, 0.78]) box(c, x, -0.75, 0.12, 0.45); box('#ffffff33', -0.9, 0.45, 1.7, 0.08); },
+  bowling: ({ disc }, c, t, s) => { disc(c, 0, 0, s.r, 16); for (const [x, y] of [[0.05, 0.13], [0.15, 0.08], [0.06, 0.02]]) disc('#ffffff', x, y, 0.035, 6); disc('#ffffff33', -0.12, 0.12, 0.08, 8); },
+};
+const TURNS = new Set(['saw', 'star', 'boomerang', 'axe', 'disc', 'banana', 'paper', 'bowling']), UPRIGHT = new Set(['mine', 'chicken', 'bee', 'piano', 'bubble', 'orb', 'dark']);
+const SHAPES = Object.keys(ART);
+function drawShot({ g, X, Y, scale }, s, time) {
+  g.save(); g.translate(X(s.x), Y(s.y)); g.scale(scale, -scale);
+  if (UPRIGHT.has(s.art)) { if (s.vx < 0) g.scale(-1, 1); } else g.rotate(TURNS.has(s.art) ? s.turn : Math.atan2(s.vy, s.vx));
+  ART[s.art](tools(g), s.color, time, s);
+  g.restore();
+}
+return { drawGun, KINDS, SHAPES, drawShot };
+})();
+
 // ---- js/figure.js ----
 const $figure = (() => {
 // A person seen from the side: a few flat faces per body part, moved by code.
+const { drawGun } = $playground_looks;
 const { sin, cos, abs, min, max, exp, sign } = Math;
 const THIGH = 0.43, SHIN = 0.42, TORSO = 0.56, UPPER = 0.29, FORE = 0.29;
 const mix = (a, b, k) => a + (b - a) * k;
@@ -364,17 +457,16 @@ const ACTIONS = { // seconds, then what it does to the pose at t from 0 to 1
 };
 
 class Figure {
-  constructor(seed = 0) { this.now = Object.fromEntries(NAMES.map((n) => [n, 0])); this.phase = seed * 1.7; this.clock = seed; this.squash = 0; this.action = null; this.face = 1; this.turn = 1; this.charge = 0; this.holding = false; this.gun = null; /* or the angle the rocket launcher points at */ }
+  constructor(seed = 0) { this.now = Object.fromEntries(NAMES.map((n) => [n, 0])); this.phase = seed * 1.7; this.clock = seed; this.squash = 0; this.action = null; this.face = 1; this.turn = 1; this.charge = 0; this.holding = false; this.gun = null; /* or { angle, look } */ this.head = 1; }
   play(name) { if (ACTIONS[name]) this.action = { t: 0, name }; }
 
   /** b: { x, y, vx, vy, ground, slide, wall, face } */
   update(dt, b) {
     this.clock += dt;
     const p = Object.fromEntries(NAMES.map((n) => [n, 0])), pace = abs(b.vx), run = min(1, pace / 7), way = sign(b.vx) === b.face || pace < 0.5 ? 1 : -1;
-    this.phase += dt * (pace * (b.half ? 2.4 : 1.18) + 0.6) * way;
+    this.phase += dt * (pace * 1.18 + 0.6) * way;
     const s = sin(this.phase), c = cos(this.phase), idle = sin(this.clock * 2.2) * 0.04;
     if (b.down) Object.assign(p, { lean: -1.42, legA: 1.35 + (b.ground ? 0 : 0.4), kneeA: 0.35, legB: 1.5, kneeB: 0.1, armA: -1.9, elbowA: 0.3, armB: -1.2, elbowB: 0.4, nod: 0.2 }); // flat on the back
-    else if (b.half) { const pull = 0.5 + 0.5 * s; Object.assign(p, { lean: 1.12 - 0.12 * abs(c) * run, armA: mix(0.5, 1.75, pull), elbowA: mix(0.1, 0.7, pull), armB: mix(1.75, 0.5, pull), elbowB: mix(0.7, 0.1, pull), nod: -0.75 }); } // on the arms only
     else if (b.grip) Object.assign(p, { lean: 0.62 + sin(this.clock * 23) * 0.04, legA: 0.75, kneeA: 1.05, legB: -0.85, kneeB: 0.15, armA: 1.75, elbowA: 0.25, armB: 1.45, elbowB: 0.35, nod: -0.2 });
     else if (b.slide && b.dive) Object.assign(p, { lean: 1.42, legA: -1.3, kneeA: 0.25, legB: -1.05, kneeB: 0.7, armA: 1.75, elbowA: 0.05, armB: 1.55, elbowB: 0.1, nod: -0.95 }); // flat out, hands first
     else if (b.slide) Object.assign(p, { lean: -1.02, legA: 1.52, kneeA: 0.12, legB: 1.32, kneeB: 1.5, armA: -0.5, elbowA: 0.5, armB: 1.2, elbowB: 0.6, nod: 0.75 });
@@ -391,7 +483,8 @@ class Figure {
       p.nod = -p.lean * 0.5;
     }
     if (this.holding) { p.armA = this.charge > 0 ? mix(0.9, -1.9, min(1, this.charge * 1.6)) : 0.75; p.elbowA = this.charge > 0 ? 0.9 : 1.1; if (this.charge > 0) { p.armB = 1.4; p.lean -= 0.22 * this.charge; } }
-    if (this.gun !== null && !b.down && !b.grip) Object.assign(p, { armA: 0.95 + this.gun, elbowA: 1.15, armB: 1.3 + this.gun, elbowB: 0.35 });
+    const hand = this.gun?.look.at === 'hand', a = this.gun?.angle;
+    if (this.gun) Object.assign(p, hand ? { armA: 1.52 + a, elbowA: 0.05, armB: 1.3 + a, elbowB: 0.4 } : { armA: 0.95 + a, elbowA: 1.15, armB: 1.3 + a, elbowB: 0.35 });
     if (this.action) { const [long, move] = ACTIONS[this.action.name]; this.action.t += dt / long; if (this.action.t >= 1) this.action = null; else move(p, this.action.t); }
     const k = 1 - exp(-26 * dt);
     for (const n of NAMES) this.now[n] += (p[n] - this.now[n]) * k;
@@ -413,7 +506,7 @@ class Figure {
     g.scale(1 + this.squash * 0.5, 1);
     const end = (x, y, a, long) => [x + sin(a) * long, y - cos(a) * long];
     const feet = [[p.legA, p.kneeA], [p.legB, p.kneeB]].map(([leg, knee]) => cos(leg) * THIGH + cos(leg - knee) * SHIN);
-    const hip = b.half ? 0.2 : b.down ? 0.18 : b.slide ? (b.dive ? 0.34 : 0.2) : (b.ground ? max(...feet) + 0.07 : 0.9) - p.low, hx = b.half ? -0.25 : b.slide ? -0.12 : b.down ? 0.1 : 0;
+    const hip = b.down ? 0.18 : b.slide ? (b.dive ? 0.34 : 0.2) : (b.ground ? max(...feet) + 0.07 : 0.9) - p.low, hx = b.slide ? -0.12 : b.down ? 0.1 : 0;
     const part = (x, y, a, long, wide, thin, front, back) => {
       const [ex, ey] = end(x, y, a, long), nx = cos(a), ny = sin(a), poly = (points, fill) => { g.fillStyle = fill; g.beginPath(); points.forEach(([px, py], i) => (i ? g.lineTo(px, py) : g.moveTo(px, py))); g.closePath(); g.fill(); };
       const w = wide / 2, t = thin / 2, m = 0.18;
@@ -428,28 +521,23 @@ class Figure {
     const top = [hx + sin(p.lean) * TORSO, hip + cos(p.lean) * TORSO], shoulder = [hx + sin(p.lean) * TORSO * 0.88, hip + cos(p.lean) * TORSO * 0.88];
     const arm = (a, elbow, front, back) => { const [ex, ey] = part(...shoulder, a, UPPER, 0.15, 0.11, front, back), hand = part(ex, ey, a + elbow, FORE, 0.11, 0.07, front, back); return hand; };
     const { base, light, dark } = shades;
-    arm(p.armB, p.elbowB, dark, dark); if (!b.half) leg(p.legB, p.kneeB, dark, dark);
+    arm(p.armB, p.elbowB, dark, dark); leg(p.legB, p.kneeB, dark, dark);
     // Trunk: wide at the shoulders, narrow at the waist
     g.save(); g.translate(hx, hip); g.rotate(-p.lean);
     const shape = (points, fill) => { g.fillStyle = fill; g.beginPath(); points.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.closePath(); g.fill(); };
     shape([[-0.13, -0.09], [0.12, -0.09], [0.11, 0.2], [0.2, 0.46], [0.08, 0.59], [-0.09, 0.59], [-0.19, 0.44], [-0.11, 0.18]], base);
     shape([[0.02, -0.09], [0.12, -0.09], [0.11, 0.2], [0.2, 0.46], [0.08, 0.59], [0.03, 0.4]], light);
-    g.translate(0, 0.62); g.rotate(-p.nod);
+    g.translate(0, 0.62); g.rotate(-p.nod); if (this.head !== 1) g.scale(this.head, this.head);
     shape([[-0.05, -0.06], [0.06, -0.06], [0.07, 0.06], [-0.05, 0.06]], dark);
     shape([[-0.1, 0.06], [0.06, 0.02], [0.15, 0.09], [0.16, 0.24], [0.08, 0.35], [-0.07, 0.35], [-0.15, 0.24], [-0.15, 0.13]], base);
     shape([[0.02, 0.05], [0.06, 0.02], [0.15, 0.09], [0.16, 0.24], [0.08, 0.35], [0.03, 0.2]], light);
     g.restore();
-    if (b.half) { shape([[hx - 0.05, hip - 0.13], [hx + 0.05, hip + 0.13], [hx - 0.1, hip + 0.1], [hx - 0.42, hip - 0.1], [hx - 0.2, hip - 0.08], [hx - 0.3, hip - 0.19]], '#a30d08'); shape([[hx - 0.02, hip - 0.03], [hx - 0.02, hip + 0.04], [hx - 0.17, hip + 0.02], [hx - 0.17, hip - 0.04]], '#fff4e6'); } else leg(p.legA, p.kneeA, light, base);
-    if (b.sharp && b.slide) { shape([[hx + 0.2, 0.02], [hx + 1.35, 0.1], [hx + 0.55, 0.34], [hx + 0.2, 0.3]], '#dfe7f2'); shape([[hx + 0.2, 0.02], [hx + 1.35, 0.1], [hx + 0.2, 0.12]], '#8a95a8'); } // the blade of /brexit
-    if (this.gun !== null && !b.down && !b.grip) { // on the shoulder
-      g.save(); g.translate(shoulder[0], shoulder[1] + 0.13); g.rotate(this.gun);
-      shape([[-0.55, -0.12], [-0.4, -0.075], [0.62, -0.075], [0.62, 0.075], [-0.4, 0.075], [-0.55, 0.12]], '#2f3a2c'); shape([[-0.4, 0.02], [0.62, 0.02], [0.62, 0.075], [-0.4, 0.075]], '#5a6b52');
-      shape([[0.62, -0.11], [0.74, -0.09], [0.95, 0], [0.74, 0.09], [0.62, 0.11]], '#f5261b'); shape([[0.1, 0.075], [0.3, 0.075], [0.28, 0.17], [0.14, 0.17]], '#111214');
-      g.restore();
-    }
+    leg(p.legA, p.kneeA, light, base);
+    const gun = this.gun && ((x, y) => { g.save(); g.translate(x, y); g.rotate(this.gun.angle); drawGun(g, this.gun.look); g.restore(); });
+    if (gun && this.gun.look.at !== 'hand') gun(shoulder[0], shoulder[1] + (this.gun.look.at === 'shoulder' ? 0.13 : -0.1));
     const [ax, ay] = arm(p.armA, p.elbowA, light, base);
+    if (gun && this.gun.look.at === 'hand') gun(ax, ay);
     this.at = [ax * this.turn, ay * (1 - this.squash)];
-    this.head = top[1] + 0.45;
     g.restore();
   }
 }
@@ -477,10 +565,10 @@ class Shoving {
       if (duel && Number.isInteger(n) && (p === duel.a || p === duel.b)) { const i = p === duel.a ? 0 : 1, most = Math.ceil(Math.min(DUEL, duel.time) * FASTEST) + 2; if (n > duel.n[i] && n <= most) { duel.n[i] = n; duel.last[i] = duel.time; } }
       return;
     }
-    if (duel || room.resultLeft !== null || now < (p.shoveReady ?? 0) || now < (p.downUntil ?? 0) || p.dead || p.half) return;
+    if (duel || room.resultLeft !== null || now < (p.shoveReady ?? 0) || now < (p.downUntil ?? 0)) return;
     p.shoveReady = now + AGAIN;
     room.event('shove', { id: p.id });
-    const near = room.mode.rivals(p).filter((q) => nextTo(p, q, SLACK) && !q.dead && !q.half && now >= (q.steadyUntil ?? 0) && now >= (q.downUntil ?? 0));
+    const near = room.mode.rivals(p).filter((q) => nextTo(p, q, SLACK) && now >= (q.steadyUntil ?? 0) && now >= (q.downUntil ?? 0));
     const back = this.coming.find((s) => s.to === p && near.includes(s.by));
     if (back) { this.start(back.by, p); return; }
     const to = near.sort((q, r) => Math.abs(q.x - p.x) - Math.abs(r.x - p.x))[0];
@@ -499,7 +587,7 @@ class Shoving {
     const now = room.time, due = this.coming.filter((s) => s.at <= now);
     if (due.length) this.coming = this.coming.filter((s) => s.at > now);
     for (const { by, to } of due) {
-      if (!room.players.has(by.id) || !room.players.has(to.id) || by.dead || to.dead || to.half || !room.mode.rivals(by).includes(to) || !nextTo(by, to, SLACK * 2)) continue;
+      if (!room.players.has(by.id) || !room.players.has(to.id) || !room.mode.rivals(by).includes(to) || !nextTo(by, to, SLACK * 2)) continue;
       to.steadyUntil = now + 0.8;
       room.push(to, (Math.sign(to.x - by.x) || by.face) * 12, 4.5, 0.28);
       room.event('shoved', { by: by.id, id: to.id });
@@ -645,7 +733,7 @@ const { abs, max, min, sign } = Math;
 const NO_KEYS = { left: false, right: false, down: false, jump: false, slide: false };
 const newBody = (x = 0, y = 0) => ({ x, y, vx: 0, vy: 0, face: 1, ground: false, wall: 0, slide: false,
   sinceGround: 9, sinceWall: 9, lastWall: 0, asked: 9, lock: 0, down: 0, dropping: 0, wait: 0, jumping: false, spare: 1, flip: 0, wasJump: false, wasSlide: false });
-const heightOf = (b) => (b.slide || b.half ? MOVE.low : MOVE.height);
+const heightOf = (b) => (b.slide ? MOVE.low : MOVE.height);
 
 const stops = (s, team) => !s.gone && s.kind !== 'platform' && (!s.only || s.only === team);
 const across = (b, s, grow = 0) => b.x + MOVE.half + grow > s.x && b.x - MOVE.half - grow < s.x + s.w;
@@ -654,7 +742,6 @@ const fits = (b, map, team, tall) => !map.solids.some((s) => stops(s, team) && a
 /** map.feel: { gravity, slideFriction } makes a map floatier or more slippery. can: { move, jump, slide, wall, speed }. did(what, amount) is told about jumps, landings and so on. */
 function stepBody(b, keys, map, dt, can, team, did = () => {}) {
   if (b.down > 0) { b.down -= dt; can = { ...can, move: false }; } // lost a grapple
-  b.half = Boolean(can.half); // no legs: low, and only arms to move with
   b.asked = keys.jump && !b.wasJump ? 0 : b.asked + dt;
   const slidePressed = keys.slide && !b.wasSlide;
   b.wasJump = keys.jump; b.wasSlide = keys.slide;
@@ -765,13 +852,13 @@ function createMe(held) {
   const me = {
     body: newBody(), draw: null, map: null, team: null, warp: 0,
     ctl: { move: true, jump: true, slide: true, wall: true, speed: 1 },
-    armed: false,    // has the rocket launcher: Space shoots, so it does not jump either
     ballKey: false,  // Space does something else, so it does not jump
+    look: null,      // 1 or -1: faces that way whatever it runs
     flipped: false,  // the screen is mirrored, so left is right
     aiming: false,   // up and down aim, so they do not jump or drop
     onDid: () => {},
     get flags() { return flagsOf(me.body); },
-    down: (name) => KEYS[name].some((c) => held.has(c) && !((me.ballKey || me.armed) && c === 'Space')),
+    down: (name) => KEYS[name].some((c) => held.has(c) && !(me.ballKey && c === 'Space')),
     warpTo(m) { me.warp = m.w; me.body = Object.assign(newBody(m.x, m.y), { face: m.f, ground: true }); last = null; },
     push(m) { [me.body.vx, me.body.vy] = m.v; me.body.lock = m.lock; me.body.down = m.down ?? 0; me.body.slide = false; },
     update(dt) {
@@ -782,7 +869,7 @@ function createMe(held) {
       left = Math.min(left + dt, 0.1);
       while (left >= TICK) { left -= TICK; last = { x: me.body.x, y: me.body.y }; stepBody(me.body, keys, me.map, TICK, me.ctl, me.team, me.onDid); }
       const b = me.body, k = left / TICK, from = last ?? b;
-      me.draw = { x: from.x + (b.x - from.x) * k, y: from.y + (b.y - from.y) * k, vx: b.vx, vy: b.vy, ground: b.ground, slide: b.slide, wall: b.wall, face: b.face, flip: b.flip, down: b.down > 0, half: b.half };
+      me.draw = { x: from.x + (b.x - from.x) * k, y: from.y + (b.y - from.y) * k, vx: b.vx, vy: b.vy, ground: b.ground, slide: b.slide, wall: b.wall, face: me.look ?? b.face, flip: b.flip, down: b.down > 0 };
     },
   };
   let left = 0, last = null;
@@ -828,7 +915,7 @@ function stepBall(ball, map, dt, { gravity = 24, bounce = 0.7, grip = 0.985, air
 
 /** The nearest point of somebody's body to a ball, and how far away: { nx, ny, far }. p: { x, y, slide }. */
 function toBody(ball, p, half = MOVE.half) {
-  const tall = p.slide || p.half ? MOVE.low : MOVE.height, low = p.y + half, high = p.y + tall - half, at = Math.max(low, Math.min(Math.max(low, high), ball.y));
+  const tall = p.slide ? MOVE.low : MOVE.height, low = p.y + half, high = p.y + tall - half, at = Math.max(low, Math.min(Math.max(low, high), ball.y));
   const dx = ball.x - p.x, dy = ball.y - at, far = Math.hypot(dx, dy);
   return far > 1e-4 ? { nx: dx / far, ny: dy / far, far } : { nx: 0, ny: 1, far: 0 };
 }
@@ -1469,6 +1556,694 @@ const $modes_lobby = (() => {
 function createMode(ctx) {
   ctx.hud.keys('A D run   Space shove   W jump, twice in the air, or off a wall   Ctrl slide   S drop down');
   return { shoves: true };
+}
+return { default: createMode };
+})();
+
+// ---- js/playground/guns.js ----
+const $playground_guns = (() => {
+// All the guns in the chest. A gun: how often it shoots (rate, a second), how many at once (n, spread), how it kicks you back,
+// what it sounds like, what it looks like (kind and two colors, see looks.js), and what it shoots (`shot`, which world.js runs):
+//   dmg, push, v speed, g gravity, r size, pierce how many it goes through, bounce, home, blast radius, fuse, stick, split into others,
+//   fx what it does to somebody (world.js affect), die how they go, zone what stays behind, beam: hits at once, sky: comes from above.
+const RAINBOW = ['#f5261b', '#ff7a1a', '#ffc61a', '#16a34a', '#1fb6ff', '#0f5bff', '#8b3dff'];
+const steel = '#4a5160', dark = '#23262e', wood = '#8a5a2b';
+const bullet = (dmg, more = {}) => ({ dmg, v: 46, r: 0.06, art: 'tracer', color: '#ffb020', life: 1.6, ...more });
+const ray = (color, more = {}) => ({ beam: true, color, clean: true, ...more });
+const bomb = (blast, more = {}) => ({ v: 19, g: 24, r: 0.14, blast, art: 'grenade', color: '#3f7d2c', ...more });
+
+const LIST = {
+  Classic: [
+    ['Pistol', 'Small, simple, reliable.', { rate: 5.5, sound: 'light', look: ['pistol', steel, dark] }, bullet(34)],
+    ['Revolver', 'Six shooter that never needs six more.', { rate: 2.6, kick: 1.5, sound: 'heavy', look: ['revolver', '#8d96a6', wood] }, bullet(85, { push: 15, r: 0.08 })],
+    ['Twin Pistols', 'One for each hand.', { rate: 11, spread: 0.05, sound: 'light', look: ['twin', '#a8b3c4', dark] }, bullet(24)],
+    ['Submachine Gun', 'Hold Space and spray.', { rate: 16, spread: 0.08, sound: 'light', look: ['smg', dark, steel] }, bullet(15)],
+    ['Assault Rifle', 'Fast and straight.', { rate: 10, spread: 0.03, sound: 'shot', look: ['rifle', '#4d5b3c', dark] }, bullet(26, { v: 60 })],
+    ['Burst Rifle', 'Four bullets every time.', { rate: 2.6, burst: 4, spread: 0.02, sound: 'shot', look: ['rifle', '#c9b48a', dark] }, bullet(28, { v: 60 })],
+    ['Shotgun', 'Best from close by.', { rate: 1.5, n: 9, spread: 0.16, kick: 3, sound: 'heavy', look: ['shotgun', dark, wood] }, bullet(16, { life: 0.4, push: 4 })],
+    ['Double Barrel', 'Throws you back as well. Shoot at the floor!', { rate: 1, n: 18, spread: 0.25, kick: 14, sound: 'heavy', look: ['double', '#6b7280', wood] }, bullet(17, { life: 0.4, push: 6 })],
+    ['Sniper Rifle', 'One long line through three people.', { rate: 1.1, kick: 3, sound: 'heavy', look: ['sniper', '#2f3a2c', dark] }, ray('#ffcf5a', { dmg: 150, push: 16, pierce: 2, width: 0.05, clean: false })],
+    ['Minigun', 'Twenty eight bullets a second.', { rate: 28, spread: 0.07, kick: 0.35, sound: 'light', look: ['minigun', steel, dark] }, bullet(14)],
+  ],
+  Explosive: [
+    ['Rocket Launcher', 'Straight ahead, then boom.', { rate: 1.6, sound: 'whoosh', look: ['tube', '#2f3a2c', '#f5261b'] }, { v: 27, r: 0.12, blast: 2.6, art: 'rocket', color: '#f5261b', smoke: '#ff7a1a' }],
+    ['Grenade Launcher', 'Bounces round corners before it goes off.', { rate: 2.4, sound: 'launch', look: ['drum', '#3f4a38', dark] }, bomb(2.6, { bounce: 9, fuse: 1.3 })],
+    ['Sticky Bombs', 'Sticks to walls and to people.', { rate: 3.4, sound: 'launch', look: ['drum', '#7a2f8a', dark] }, bomb(2.3, { stick: true, fuse: 1.5, art: 'sticky', color: '#d14bff' })],
+    ['Cluster Launcher', 'One bomb full of eight more.', { rate: 1.1, sound: 'launch', look: ['drum', '#b8860b', dark] }, bomb(1.7, { bounce: 5, fuse: 0.9, r: 0.2, split: { n: 8, shot: bomb(1.3, { v: 11, bounce: 4, fuse: 0.7, r: 0.1, color: '#ffc61a', arm: 0.25 }) } })],
+    ['Homing Missiles', 'Three that find their own way.', { rate: 1.7, n: 3, spread: 0.6, sound: 'whoosh', look: ['pod', '#9fb0c8', '#0f5bff'] }, { v: 15, r: 0.1, home: 8, blast: 1.5, life: 4, art: 'rocket', color: '#0f5bff', smoke: '#8fbdf3' }],
+    ['Quad Rockets', 'Four at the same time.', { rate: 1, n: 4, spread: 0.16, fan: true, kick: 5, sound: 'whoosh', look: ['pod', '#4a5160', '#f5261b'] }, { v: 28, r: 0.12, blast: 1.7, art: 'rocket', color: '#ff7a1a', smoke: '#ff7a1a' }],
+    ['Mine Layer', 'Leave them lying around and send in the bots.', { rate: 3, sound: 'launch', look: ['drum', '#6b7280', '#f5261b'] }, bomb(2.7, { v: 9, stick: true, prox: 1.2, life: 60, r: 0.05, art: 'mine', color: '#f5261b' })],
+    ['Mortar', 'High up, and then right on their heads.', { rate: 1.1, kick: 2, sound: 'heavy', look: ['mortar', '#3a3d45', '#7a8290'] }, bomb(3.4, { v: 21, g: 22, lob: true, r: 0.2, life: 6, art: 'shell', color: '#3a3d45' })],
+    ['Airstrike', 'Calls seven bombs from the sky.', { rate: 0.7, n: 7, sound: 'tick', look: ['radio', '#3f4a38', '#f5261b'] }, { sky: 'bomb', v: 14, g: 14, r: 0.2, blast: 2.2, art: 'shell', color: '#3a3d45', life: 6 }],
+    ['Mini Nuke', 'Please stand far away.', { rate: 0.6, kick: 6, sound: 'launch', look: ['nuke', '#ffc61a', dark] }, { v: 17, g: 13, r: 0.28, blast: 8, boom: 420, nuke: true, art: 'nuke', color: '#ffc61a', life: 6 }],
+  ],
+  Energy: [
+    ['Ray Gun', 'Green rings straight out of an old space movie.', { rate: 4, sound: 'ray', look: ['ray', '#e8334a', '#3dff6e'] }, { v: 25, r: 0.26, dmg: 90, die: 'vapor', blast: 1.1, boom: 60, blastColor: '#3dff6e', art: 'ring', color: '#3dff6e', clean: true }],
+    ['Laser Rifle', 'A red line, right where you point.', { rate: 5, sound: 'pew', look: ['laser', '#9fb0c8', '#f5261b'] }, ray('#f5261b', { dmg: 48, push: 6 })],
+    ['Laser Minigun', 'Far too many lasers.', { rate: 24, spread: 0.06, sound: 'pew', look: ['minigun', '#8b3dff', '#ff5fb0'] }, { v: 38, r: 0.08, dmg: 17, art: 'bolt', color: '#ff3db8', clean: true }],
+    ['Plasma Rifle', 'Hot blue blobs.', { rate: 8, sound: 'pew', look: ['laser', '#2b3a67', '#22d3ee'] }, { v: 22, r: 0.2, dmg: 34, blast: 0.9, boom: 30, blastColor: '#22d3ee', art: 'orb', color: '#22d3ee', clean: true }],
+    ['Railgun', 'Goes through everything, walls too.', { rate: 1.2, kick: 6, sound: 'heavy', look: ['rail', '#2b3a67', '#5b92ff'] }, ray('#5b92ff', { dmg: 240, push: 20, pierce: 99, walls: true, width: 0.14, stay: 0.35, die: 'gib', clean: false })],
+    ['Tesla Gun', 'Lightning that jumps to four more.', { rate: 3.5, sound: 'zap', look: ['coil', '#8a5a2b', '#9fe8ff'] }, ray('#9fe8ff', { dmg: 42, push: 4, jag: 0.45, chain: 4, fx: 'shock', dur: 1.2, reach: 14, width: 0.2 })],
+    ['Disintegrator', 'Nothing left but dust.', { rate: 2, sound: 'ray', look: ['ray', '#23262e', '#ff7a1a'] }, ray('#ff7a1a', { dmg: 999, die: 'vapor', width: 0.1, stay: 0.25 })],
+    ['Death Ray', 'One beam that never stops.', { rate: 30, sound: 'hum', look: ['rail', '#7a0c12', '#ffc61a'] }, ray('#ff3b1f', { dmg: 11, push: 1.2, fx: 'burn', dur: 1.5, width: 0.16, stay: 0.05, pierce: 2 })],
+    ['Prism Gun', 'Seven colors that bounce off the walls.', { rate: 2, n: 7, spread: 0.09, fan: true, colors: RAINBOW, sound: 'ray', look: ['crystal', '#9fb0c8', '#ff5fb0'] }, ray('#ffffff', { dmg: 40, push: 4, reflect: 2, pierce: 1, stay: 0.3 })],
+    ['Ion Cannon', 'A pillar of light from space.', { rate: 0.8, sound: 'tick', look: ['radio', '#9fb0c8', '#22d3ee'] }, { sky: 'ion', color: '#7ff0ff' }],
+  ],
+  Elements: [
+    ['Flamethrower', 'Toasty.', { rate: 30, spread: 0.13, sound: 'flame', look: ['tank', '#c2410c', '#ffc61a'] }, { v: 14, g: -6, r: 0.3, life: 0.55, dmg: 3, push: 0.5, pierce: 9, fx: 'burn', dur: 4, art: 'flame', color: '#ff7a1a', clean: true }],
+    ['Freeze Ray', 'Freeze them, then break them.', { rate: 4, sound: 'freeze', look: ['ray', '#8cc4e6', '#1fb6ff'] }, ray('#a9e2fb', { fx: 'ice', width: 0.18, stay: 0.2 })],
+    ['Fireball Gun', 'Bouncing balls of fire.', { rate: 3, sound: 'flame', look: ['tank', '#7a0c12', '#ff7a1a'] }, { v: 17, g: 26, r: 0.26, bounce: 5, bouncy: 0.75, dmg: 45, push: 7, fx: 'burn', dur: 5, art: 'fireball', color: '#ff7a1a', smoke: '#ffd23e', life: 4 }],
+    ['Icicle Gun', 'Sharp and cold. Sometimes it freezes them.', { rate: 7, spread: 0.04, sound: 'freeze', look: ['crystal', '#a9e2fb', '#1fb6ff'] }, { v: 34, g: 3, r: 0.09, dmg: 26, fx: 'ice', chance: 0.3, lodge: 2, art: 'spike', color: '#8fdcff' }],
+    ['Acid Sprayer', 'They melt.', { rate: 22, spread: 0.1, sound: 'spray', look: ['tank', '#4f8a00', '#b6ff3d'] }, { v: 16, g: 18, r: 0.13, dmg: 2, push: 0.4, fx: 'acid', dur: 5, art: 'drop', color: '#8ee000', clean: true, spill: true }],
+    ['Meteor Gun', 'Drops a burning rock.', { rate: 1, sound: 'whoosh', look: ['horn', '#5b3a29', '#ff7a1a'] }, { sky: 'rock', slant: 1, v: 17, g: 6, r: 0.75, blast: 3.3, boom: 220, zone: { kind: 'fire', r: 2, life: 4 }, art: 'meteor', color: '#5b3a29', smoke: '#ff7a1a', life: 6 }],
+    ['Thunder Gun', 'Lightning strikes twice. And again.', { rate: 2.4, sound: 'tick', look: ['coil', '#2b3a67', '#ffe27a'] }, { sky: 'bolt' }],
+    ['Tornado Gun', 'Lets one loose.', { rate: 0.7, sound: 'whoosh', look: ['horn', '#9fb4cf', '#9fb0c8'] }, { v: 15, g: 14, r: 0.3, zone: { kind: 'tornado', life: 6, r: 1.8, way: 1 }, art: 'orb', color: '#9fb4cf', life: 5, clean: true }],
+    ['Water Cannon', 'Washes them right off the platform.', { rate: 30, spread: 0.04, kick: 0.25, sound: 'spray', look: ['tank', '#0f5bff', '#8fdcff'] }, { v: 25, g: 13, r: 0.16, dmg: 0.5, push: 3.2, pierce: 1, art: 'drop', color: '#3aa0ff', clean: true, spill: true }],
+    ['Lava Gun', 'The floor is lava now.', { rate: 3.5, sound: 'launch', look: ['tank', '#23262e', '#f5261b'] }, { v: 14, g: 21, r: 0.22, dmg: 30, push: 3, fx: 'burn', dur: 5, zone: { kind: 'fire', r: 0.9, life: 5 }, art: 'fireball', color: '#e23a10', clean: true }],
+  ],
+  Science: [
+    ['Black Hole Gun', 'Swallows everyone near it.', { rate: 0.6, kick: 3, sound: 'launch', look: ['horn', '#111214', '#8b3dff'] }, { v: 12, r: 0.24, life: 0.9, zone: { kind: 'hole', r: 9, life: 3.6, sound: 'hole' }, art: 'dark', color: '#8b3dff', clean: true }],
+    ['Shrink Ray', 'Smaller and smaller.', { rate: 4, sound: 'ray', look: ['ray', '#8b3dff', '#ffc61a'] }, ray('#c9a2ff', { fx: 'shrink', width: 0.14 })],
+    ['Growth Ray', 'Bigger and bigger.', { rate: 4, sound: 'ray', look: ['ray', '#16a34a', '#ffc61a'] }, ray('#7dffa0', { fx: 'grow', width: 0.14 })],
+    ['Gravity Flipper', 'They float up. Then they come down.', { rate: 3, sound: 'magic', look: ['coil', '#8b3dff', '#9fb0c8'] }, ray('#d9b8ff', { fx: 'float', dur: 4, width: 0.16, jag: 0.1 })],
+    ['Swap Gun', 'You are there and they are here.', { rate: 2, sound: 'pew', look: ['ray', '#0f5bff', '#ff7a1a'] }, ray('#ff7a1a', { fx: 'swap', width: 0.1 })],
+    ['Clone Gun', 'Now there are two of them.', { rate: 2.5, sound: 'magic', look: ['laser', '#16a34a', '#9fb0c8'] }, ray('#7dffa0', { fx: 'clone', width: 0.1 })],
+    ['Magnet Gun', 'Hold Space to drag them all along.', { rate: 30, sound: 'hum', look: ['magnet', '#f5261b', '#a8b3c4'] }, { magnet: true, v: 1, color: '#f5261b' }],
+    ['Shock Orb', 'Slow, and it zaps all it passes.', { rate: 1.4, sound: 'zap', look: ['coil', '#22d3ee', dark] }, { v: 5.5, r: 0.36, zap: 4, life: 5, pierce: 99, ghost: true, art: 'orb', color: '#9fe8ff', clean: true }],
+    ['Midas Gun', 'Everything it touches turns to gold.', { rate: 3, sound: 'magic', look: ['pistol', '#f0b400', '#a87400'] }, ray('#ffd84a', { fx: 'gold', width: 0.12, stay: 0.2 })],
+    ['Big Head Gun', 'Four shots and it pops.', { rate: 3.5, sound: 'pop', look: ['horn', '#ff5fb0', '#ffc61a'] }, { v: 28, r: 0.16, fx: 'head', art: 'orb', color: '#ff5fb0', clean: true }],
+  ],
+  Sharp: [
+    ['Crossbow', 'Quiet, and it hits hard.', { rate: 1.8, sound: 'twang', look: ['bow', wood, steel] }, { v: 42, g: 7, r: 0.08, dmg: 100, push: 15, lodge: 5, art: 'arrow', color: wood }],
+    ['Nail Gun', 'Nails them to the spot.', { rate: 13, spread: 0.04, sound: 'light', look: ['smg', '#ffc61a', dark] }, { v: 40, g: 2, r: 0.07, dmg: 17, push: 1.5, fx: 'glue', dur: 0.7, lodge: 3, art: 'nail', color: '#7a8290' }],
+    ['Saw Blades', 'They bounce and cut everyone in half.', { rate: 1.8, sound: 'blade', look: ['saw', '#ff7a1a', steel] }, { v: 21, g: 5, r: 0.36, bounce: 8, bouncy: 0.95, grip: 1, pierce: 99, dmg: 70, push: 5, fx: 'slice', spin: 30, life: 5, art: 'saw', color: '#aab4c4' }],
+    ['Shuriken Gun', 'Three stars at a time.', { rate: 4.5, n: 3, spread: 0.1, fan: true, sound: 'blade', look: ['smg', '#23262e', '#f5261b'] }, { v: 33, g: 4, r: 0.12, dmg: 32, push: 4, spin: 35, lodge: 3, art: 'star', color: '#4a5160' }],
+    ['Harpoon Gun', 'Get over here!', { rate: 1.4, sound: 'twang', look: ['harpoon', '#3a5a78', steel] }, { v: 38, g: 3, r: 0.12, dmg: 40, push: 0, fx: 'yank', rope: true, art: 'harpoon', color: '#7a8290', life: 1 }],
+    ['Boomerang', 'Hits them on the way back too.', { rate: 1.6, sound: 'blade', look: ['throw', wood, '#ffc61a'] }, { v: 22, r: 0.28, dmg: 62, push: 13, pierce: 99, again: 0.4, ret: true, ghost: true, spin: 26, life: 4, art: 'boomerang', color: '#c98a3c' }],
+    ['Axe Thrower', 'Chop.', { rate: 2.2, sound: 'blade', look: ['throw', steel, wood] }, { v: 21, g: 22, r: 0.22, dmg: 110, push: 8, fx: 'slice', spin: 16, lodge: 4, art: 'axe', color: '#aab4c4' }],
+    ['Ricochet Discs', 'Fourteen bounces each.', { rate: 3, sound: 'blade', look: ['saw', '#22d3ee', '#2b3a67'] }, { v: 30, r: 0.2, bounce: 14, bouncy: 1, grip: 1, pierce: 99, again: 0.3, dmg: 38, push: 7, spin: 20, life: 6, art: 'disc', color: '#22d3ee' }],
+    ['Spike Shotgun', 'Eight spikes from close by.', { rate: 1.6, n: 8, spread: 0.18, kick: 3, sound: 'heavy', look: ['shotgun', '#7a8290', '#7a0c12'] }, { v: 32, g: 6, r: 0.08, dmg: 24, push: 5, lodge: 3, art: 'nail', color: '#4a5160', life: 1 }],
+    ['Slicer', 'A flying blade as tall as they are.', { rate: 1.5, sound: 'blade', look: ['bow', '#9fb0c8', '#8b3dff'] }, { v: 25, r: 0.6, dmg: 60, push: 4, pierce: 99, fx: 'slice', art: 'crescent', color: '#c9a2ff', life: 2 }],
+  ],
+  Silly: [
+    ['Chicken Launcher', 'They run to the nearest bot, and explode.', { rate: 2.2, sound: 'chicken', look: ['drum', '#e0b98a', '#f5261b'] }, { v: 12, g: 26, r: 0.24, walk: 8, bouncy: 0.3, grip: 1, prox: 0.35, fuse: 5, life: 6, blast: 2.1, art: 'chicken', color: '#ffffff' }],
+    ['Banana Gun', 'One banana that becomes five.', { rate: 1.6, sound: 'pop', look: ['banana', '#ffd23e', '#8a5a2b'] }, { v: 18, g: 22, r: 0.2, bounce: 3, fuse: 1.1, blast: 1.5, spin: 9, art: 'banana', color: '#ffd23e', split: { n: 5, shot: { v: 12, g: 24, r: 0.16, bounce: 3, fuse: 0.9, blast: 1.5, spin: 9, arm: 0.25, art: 'banana', color: '#ffd23e' } } }],
+    ['Bee Gun', 'Angry bees. Not the bees!', { rate: 4, n: 3, spread: 0.5, sound: 'buzz', look: ['horn', '#ffc61a', '#111214'] }, { v: 10, r: 0.12, home: 9, wild: 14, dmg: 9, push: 2, pierce: 6, again: 0.35, life: 4, art: 'bee', color: '#ffc61a', clean: true }],
+    ['Bubble Gun', 'Up, up and away. Pop!', { rate: 8, spread: 0.2, sound: 'pop', look: ['ray', '#ff5fb0', '#8fdcff'] }, { v: 8, g: -1.5, r: 0.3, fx: 'bubble', dur: 3.5, wave: 0.8, life: 3, art: 'bubble', color: '#8fdcff', clean: true }],
+    ['Confetti Cannon', 'Turns them into a party.', { rate: 2, n: 12, spread: 0.22, kick: 2, colors: RAINBOW, sound: 'party', look: ['horn', '#8b3dff', '#ffc61a'] }, { v: 24, g: 9, r: 0.12, dmg: 26, push: 3, life: 0.7, die: 'confetti', art: 'paper', color: 'any', spin: 14, clean: true }],
+    ['Disco Gun', 'Nobody can stand still.', { rate: 0.8, sound: 'party', look: ['disco', '#c9d3e3', '#ff5fb0'] }, { v: 13, g: 6, r: 0.26, zone: { kind: 'disco', r: 5.5, life: 6, sound: 'party' }, art: 'orb', color: '#c9d3e3', life: 1, clean: true }],
+    ['Piano Dropper', 'A classic.', { rate: 1, sound: 'tick', look: ['radio', '#111214', '#ffffff'] }, { sky: 'piano', v: 9, g: 26, r: 0.95, dmg: 999, push: 5, die: 'gib', pierce: 99, blast: 1.6, boom: 60, blastFx: null, crash: true, art: 'piano', color: '#111214', life: 6 }],
+    ['Bowling Cannon', 'Strike!', { rate: 1.4, kick: 3, sound: 'launch', look: ['mortar', '#1b2a5a', '#f5261b'] }, { v: 21, g: 24, r: 0.34, bounce: 30, bouncy: 0.3, grip: 0.999, pierce: 99, again: 0.6, dmg: 60, push: 24, life: 4, spin: 14, art: 'bowling', color: '#1b2a5a' }],
+    ['Firework Launcher', 'Ooh. Aah.', { rate: 2.2, sound: 'whoosh', look: ['tube', '#0f5bff', '#ffc61a'] }, { v: 13, boost: 1.4, r: 0.12, wave: 1.2, fuse: 0.75, blast: 1.8, art: 'rocket', color: '#ffc61a', smoke: '#ffd23e', split: { n: 26, round: true, shot: { v: 13, g: 9, r: 0.07, dmg: 14, push: 2, life: 0.9, art: 'spark', color: 'any', clean: true, arm: 0.05 } } }],
+    ['Paintball Gun', 'Colors them, and your whole playground.', { rate: 10, spread: 0.05, sound: 'pop', look: ['smg', '#ff5fb0', '#16a34a'] }, { v: 32, g: 6, r: 0.1, dmg: 5, push: 2, fx: 'paint', art: 'ball', color: 'any', spill: true, clean: true }],
+  ],
+};
+const AT = { pistol: 'hand', revolver: 'hand', twin: 'hand', ray: 'hand', radio: 'hand', throw: 'hand', banana: 'hand', tube: 'shoulder', pod: 'shoulder', nuke: 'shoulder', mortar: 'shoulder' };
+const FLAT = Object.entries(LIST).flatMap(([group, guns]) => guns.map(([name, about, how, shot]) => ({ group, name, about, ...how, shot, look: { kind: how.look[0], a: how.look[1], b: how.look[2], at: AT[how.look[0]] ?? 'chest' } })));
+const GUNS = FLAT;
+return { GUNS };
+})();
+
+// ---- js/playground/ragdoll.js ----
+const $playground_ragdoll = (() => {
+// A floppy body: twelve points held together by sticks. No drawing here, except draw() at the end.
+// head, neck, waist, hip, elbow and hand twice, knee and foot twice
+const POSE = [[0.03, 1.62], [0, 1.38], [0, 1.1], [0, 0.86], [0.12, 1.12], [0.2, 0.86], [-0.12, 1.12], [-0.14, 0.84], [0.1, 0.45], [0.08, 0.05], [-0.07, 0.45], [-0.1, 0.05]];
+const STICKS = [[0, 1], [1, 2], [2, 3], [1, 4], [4, 5], [1, 6], [6, 7], [3, 8], [8, 9], [3, 10], [10, 11], [1, 3], [0, 2]];
+const H = 1 / 120, THICK = 0.07, FASTEST = 0.3; // seconds a step; metres; metres a step
+
+class Ragdoll {
+  /** Takes over from somebody standing at x, y who moves with vx, vy. */
+  constructor(x, y, vx, vy, face, size = 1) {
+    this.points = POSE.map(([px, py]) => { const p = { x: x + px * face * size, y: y + py * size }; p.ox = p.x - vx * H; p.oy = p.y - vy * H; return p; });
+    this.sticks = STICKS.map(([a, b]) => ({ a, b, long: Math.hypot(POSE[a][0] - POSE[b][0], POSE[a][1] - POSE[b][1]) }));
+    this.size = size; this.cut = false; this.face = face;
+  }
+  get middle() { return this.points[2]; }
+  get speed() { const p = this.middle; return Math.hypot(p.x - p.ox, p.y - p.oy) / H; }
+  /** A hit at x, y throws what is near it the most. */
+  push(x, y, vx, vy, far = 0.7) { for (const p of this.points) { const k = Math.max(0.35, 1 - Math.hypot(p.x - x, p.y - y) / (far * 2)); p.ox -= vx * k * H; p.oy -= vy * k * H; } }
+  /** Everything a bit faster in one direction. */
+  drift(ax, ay) { for (const p of this.points) { p.ox -= ax * H; p.oy -= ay * H; } }
+  slow(k) { for (const p of this.points) { p.ox = p.x - (p.x - p.ox) * k; p.oy = p.y - (p.y - p.oy) * k; } }
+  move(x, y) { const m = this.middle, dx = x - m.x, dy = y - m.y; for (const p of this.points) { p.x += dx; p.ox += dx; p.y += dy; p.oy += dy; } }
+  halve() { this.cut = true; this.sticks = this.sticks.filter(({ a, b }) => !(a === 2 && b === 3) && !(a === 1 && b === 3)); }
+
+  step(map, gravity) {
+    for (const p of this.points) {
+      let vx = (p.x - p.ox) * 0.9985, vy = (p.y - p.oy) * 0.9985 - gravity * H * H;
+      const v = Math.hypot(vx, vy); if (v > FASTEST) { vx *= FASTEST / v; vy *= FASTEST / v; }
+      p.ox = p.x; p.oy = p.y; p.x += vx; p.y += vy;
+    }
+    for (let n = 0; n < 5; n++) {
+      for (const s of this.sticks) {
+        const a = this.points[s.a], b = this.points[s.b], dx = b.x - a.x, dy = b.y - a.y, far = Math.hypot(dx, dy) || 1e-3, k = ((far - s.long * this.size) / far) * 0.5;
+        a.x += dx * k; a.y += dy * k; b.x -= dx * k; b.y -= dy * k;
+      }
+      for (const p of this.points) this.stop(p, map);
+    }
+  }
+  stop(p, map) {
+    for (const s of map.solids) {
+      if (s.only || s.gone || p.x < s.x - THICK || p.x > s.x + s.w + THICK || p.y < s.y - THICK || p.y > s.y + s.h + THICK) continue;
+      const top = s.y + s.h + THICK;
+      if (s.kind === 'platform') { if (p.oy < top - 0.02 || p.y > p.oy) continue; }
+      const out = [[top - p.y, 0, 1], ...(s.kind === 'platform' ? [] : [[p.x - s.x + THICK, -1, 0], [s.x + s.w + THICK - p.x, 1, 0], ...(s.ground ? [] : [[p.y - s.y + THICK, 0, -1]])])].reduce((a, b) => (b[0] < a[0] ? b : a));
+      p.x += out[1] * out[0]; p.y += out[2] * out[0];
+      if (out[2]) p.ox += (p.x - p.ox) * 0.25; else p.oy += (p.y - p.oy) * 0.1; // it drags along
+    }
+  }
+
+  /** shades: { base, light, dark }; head: how big. */
+  draw({ g, X, Y, scale }, shades, head = 1) {
+    const p = this.points, k = this.size, { base, light, dark } = shades;
+    g.save(); g.translate(X(0), Y(0)); g.scale(scale, -scale);
+    const flat = (fill, ...points) => { g.fillStyle = fill; g.beginPath(); for (const [x, y] of points) g.lineTo(x, y); g.closePath(); g.fill(); };
+    const limb = (a, b, wide, thin, front, back) => {
+      const dx = b.x - a.x, dy = b.y - a.y, far = Math.hypot(dx, dy) || 1, nx = (-dy / far) * k / 2, ny = (dx / far) * k / 2;
+      flat(back, [a.x - nx * wide, a.y - ny * wide], [a.x + nx * wide, a.y + ny * wide], [b.x + nx * thin, b.y + ny * thin], [b.x - nx * thin, b.y - ny * thin]);
+      flat(front, [a.x + nx * wide * 0.15, a.y + ny * wide * 0.15], [a.x + nx * wide, a.y + ny * wide], [b.x + nx * thin, b.y + ny * thin], [b.x + nx * thin * 0.15, b.y + ny * thin * 0.15]);
+    };
+    limb(p[1], p[6], 0.15, 0.12, dark, dark); limb(p[6], p[7], 0.12, 0.08, dark, dark); limb(p[3], p[10], 0.23, 0.16, dark, dark); limb(p[10], p[11], 0.16, 0.1, dark, dark);
+    limb(p[1], p[2], 0.42, 0.27, light, base); limb(p[2], p[3], 0.27, 0.27, light, base);
+    if (this.cut) for (const q of [p[2], p[3]]) flat('#a30d08', [q.x - 0.15 * k, q.y], [q.x, q.y + 0.13 * k], [q.x + 0.15 * k, q.y], [q.x, q.y - 0.13 * k]);
+    limb(p[3], p[8], 0.23, 0.16, light, base); limb(p[8], p[9], 0.16, 0.1, light, base);
+    const a = Math.atan2(p[0].y - p[1].y, p[0].x - p[1].x) - Math.PI / 2, h = head * k;
+    g.save(); g.translate(p[0].x, p[0].y); g.rotate(a); g.scale(h * this.face, h);
+    flat(base, [-0.1, -0.15], [0.06, -0.19], [0.15, -0.12], [0.16, 0.05], [0.08, 0.16], [-0.07, 0.16], [-0.15, 0.05], [-0.15, -0.07]); flat(light, [0.02, -0.16], [0.06, -0.19], [0.15, -0.12], [0.16, 0.05], [0.08, 0.16], [0.03, 0]);
+    g.restore();
+    limb(p[1], p[4], 0.15, 0.12, light, base); limb(p[4], p[5], 0.12, 0.08, light, base);
+    g.restore();
+  }
+}
+return { Ragdoll };
+})();
+
+// ---- js/playground/world.js ----
+const $playground_world = (() => {
+// One playground: the bots in it and everything that is shot at them. It draws nothing; it tells `fx` what there is to see and hear.
+const { stepBall } = $rules_ball;
+const { newBody, NO_KEYS, stepBody } = $rules_body;
+const { Ragdoll } = $playground_ragdoll;
+
+const MOST_BOTS = 16;
+const H = 1 / 120, MOST_SHOTS = 260, GRAVITY = 27, LIE = 30; // seconds a step; at once; seconds a beaten bot stays
+const CAN = { move: true, jump: true, slide: true, wall: true, speed: 1 };
+const { abs, atan2, cos, hypot, max, min, sign, sin, sqrt, PI } = Math;
+const uniform = (a, b) => a + Math.random() * (b - a), pick = (list) => list[Math.floor(Math.random() * list.length)];
+const STATUE = { ice: { base: '#a9e2fb', light: '#e6f8ff', dark: '#6db9e0' }, gold: { base: '#f0b400', light: '#ffe27a', dark: '#a87400' } };
+const COLORS = ['#f5261b', '#0f5bff', '#ffc61a', '#16a34a', '#8b3dff', '#ff5fb0', '#ff7a1a'];
+
+class World {
+  /** me: { body } of the player here. */
+  constructor(map, me, fx) { Object.assign(this, { map, me, fx }); this.bots = []; this.shots = []; this.zones = []; this.later = []; this.time = 0; this.rest = 0; this.ready = 0; this.next = 1; this.down = 0; }
+
+  // ---- Bots ----
+  inside(x, y) { return this.map.solids.find((s) => !s.gone && !s.only && x > s.x && x < s.x + s.w && y > s.y && y < s.y + s.h); }
+  spawn(moves, shades, at = null) {
+    const b = this.me.body, free = (x) => x > this.map.x0 + 0.6 && x < this.map.x1 - 0.6 && ![0.1, 0.9, 1.7].some((h) => [-0.3, 0.3].some((w) => this.inside(x + w, b.y + h)));
+    const x = at?.x ?? b.x + b.face * ([3.5, 2.5, 1.5, -1.5, -2.5].find((d) => free(b.x + b.face * d)) ?? 0), y = at?.y ?? b.y;
+    const bot = { id: this.next++, moves, shades, body: Object.assign(newBody(x, y), { face: -b.face }), size: 1, head: 1, hp: 100, doll: null, age: 0, on: {}, keys: { ...NO_KEYS }, think: 0, go: 0, statue: null, paint: null, hitAt: -1 };
+    this.bots.push(bot);
+    if (this.bots.length > MOST_BOTS) this.remove(this.bots.find((o) => o.hp <= 0) ?? this.bots[0]);
+    this.fx.sound('pop', 0.7); this.fx.dust(x, y + 0.9, 0, 14, '#ffffff');
+    return bot;
+  }
+  remove(bot) { this.bots = this.bots.filter((o) => o !== bot); }
+  clear() { for (const b of this.bots) this.fx.dust(this.middle(b).x, this.middle(b).y, 0, 8, '#ffffff'); this.bots = []; this.shots = []; this.zones = []; this.later = []; }
+  middle(b) { return b.doll ? b.doll.middle : { x: b.body.x, y: b.body.y + 0.95 * b.size }; }
+  /** How far a point is from the skin, below 0 is inside. */
+  far(b, x, y) {
+    if (b.doll) return min(...b.doll.points.map((p) => hypot(p.x - x, p.y - y))) - 0.15 * b.size;
+    const low = b.body.y + 0.25 * b.size, high = b.body.y + (b.body.slide ? 0.6 : 1.55) * b.size;
+    return hypot(b.body.x - x, max(low, min(high, y)) - y) - 0.27 * b.size;
+  }
+  flop(b, vx = 0, vy = 0) {
+    if (b.doll) return;
+    const { x, y, vx: ox, vy: oy, face } = b.body;
+    b.doll = new Ragdoll(x, y, ox + vx * 0.4, oy + vy * 0.4, face, b.size);
+  }
+  /** vx, vy: how it is thrown. how: { die: 'vapor', 'confetti' or 'gib' }. */
+  hurt(b, dmg, x, y, vx = 0, vy = 0, { die = '', blood = true } = {}) {
+    if (!this.bots.includes(b)) return;
+    if (b.statue) { if (dmg >= 8 && this.time > b.statue.since + 0.25) this.shatter(b); return; }
+    b.hitAt = this.time; b.hp -= dmg;
+    if (blood && dmg >= 4) this.fx.blood(x, y, vx, vy, min(40, 3 + dmg * 0.25));
+    if (b.hp <= 0 && !b.beaten) { b.beaten = true; b.age = 0; this.down++; }
+    if (b.hp <= 0 && die === 'vapor') { this.fx.vapor(this.middle(b), b); this.remove(b); return; }
+    if (b.hp <= 0 && die === 'confetti') { this.fx.confetti(this.middle(b), 70); this.fx.sound('party'); this.remove(b); return; }
+    if (b.hp <= (die === 'gib' ? 0 : -130)) { this.gib(b, x, y); return; }
+    if (b.hp <= 0 || (!b.moves && (dmg >= 4 || hypot(vx, vy) > 3)) || hypot(vx, vy) > 17) this.flop(b, vx, vy);
+    if (b.doll) b.doll.push(x, y, vx, vy); else { b.body.vx += vx * 0.6; b.body.vy += vy * 0.6; if (abs(vx) > 3) b.body.lock = 0.15; }
+  }
+  gib(b, x, y) { if (!b.beaten) this.down++; const m = this.middle(b); this.fx.gib(m.x, m.y - 0.95, b.shades, x, y); this.remove(b); }
+  shatter(b) { if (!b.beaten) this.down++; const m = this.middle(b); this.fx.shatter(m.x, m.y - 0.9, STATUE[b.statue.kind]); this.remove(b); }
+
+  /** What a gun does besides hurting. */
+  affect(b, what, seconds = 4, from = null) {
+    const m = this.middle(b), { on } = b;
+    if (!this.bots.includes(b)) return;
+    switch (what) {
+      case 'ice': case 'gold': if (!b.statue) { b.statue = { kind: what, since: this.time, until: what === 'ice' ? this.time + 6 : Infinity }; on.burn = 0; this.fx.sound(what === 'ice' ? 'freeze' : 'magic'); this.fx.ring(m.x, m.y, 1.4, STATUE[what].base); } break;
+      case 'shrink': b.size = max(0.3, b.size * 0.75); this.resize(b); break;
+      case 'grow': b.size = min(2.4, b.size * 1.25); this.resize(b); break;
+      case 'head': b.head *= 1.4; this.fx.sound('pop', 0.6); if (b.head > 4) { this.fx.confetti(m, 30); this.gib(b, m.x, m.y); } break;
+      case 'slice': if (!b.statue) { this.flop(b, (from?.vx ?? 0) * 0.15, 5); if (!b.doll.cut) { b.doll.halve(); this.fx.sound('blade'); this.fx.blood(m.x, m.y, (from?.vx ?? 0) * 0.3, 10, 60); for (const i of [0, 1, 4, 6]) b.doll.points[i].oy -= 6 * H; } } break;
+      case 'swap': { const { body } = this.me, x = body.x, y = body.y; this.fx.ring(x, y + 0.9, 1.5, '#8b3dff'); this.fx.ring(m.x, m.y, 1.5, '#8b3dff'); Object.assign(body, { x: m.x, y: b.doll ? max(0, m.y - 0.3) : b.body.y, vx: 0, vy: 0 }); if (b.doll) b.doll.move(x, y + 1); else Object.assign(b.body, { x, y, vx: 0, vy: 0 }); this.fx.sound('magic'); break; }
+      case 'clone': { const c = this.spawn(b.moves, b.shades, { x: max(this.map.x0 + 0.6, min(this.map.x1 - 0.6, m.x + uniform(-0.6, 0.6))), y: b.doll ? m.y : b.body.y }); c.size = b.size; c.head = b.head; c.body.vx = pick([-6, 6]); c.body.vy = 7; c.body.lock = 0.2; break; }
+      case 'yank': { const dx = this.me.body.x - m.x, dy = this.me.body.y + 1 - m.y, d = hypot(dx, dy) || 1, v = min(26, 6 + d * 2.2); this.flop(b); b.doll.slow(0.1); b.doll.push(m.x, m.y, (dx / d) * v, (dy / d) * v + 5, 9); break; }
+      case 'paint': b.paint = from.color; break;
+      case 'bubble': if (!on.bubble) this.fx.sound('pop', 0.4); on.bubble = this.time + seconds; break;
+      default: on[what] = this.time + seconds; // burn, acid, shock, float, dance, glue
+    }
+  }
+  resize(b) { if (b.doll) b.doll.size = b.size; const m = this.middle(b); this.fx.sound('magic', 0.7); this.fx.ring(m.x, m.y, b.size, '#8b3dff'); }
+
+  stepBot(b) {
+    const is = (what) => (b.on[what] ?? 0) > this.time, m = this.middle(b);
+    b.age += H;
+    if (b.beaten && b.age > LIE) { this.fx.dust(m.x, m.y, 0, 12, '#ffffff'); this.remove(b); return; }
+    if (b.statue && this.time > b.statue.until) b.statue = null;
+    if (is('burn')) { if (Math.random() < 0.35) this.fx.dust(m.x + uniform(-0.25, 0.25), m.y + uniform(-0.7, 0.8), 0, 1, pick(['#ff7a1a', '#ffd23e', '#f5261b'])); b.hp -= 14 * H; }
+    if (is('acid')) { if (Math.random() < 0.15) this.fx.dust(m.x, m.y + uniform(-0.8, 0.8), 0, 1, '#8ee000'); b.hp -= 26 * H; }
+    if (is('shock') && Math.random() < 0.06) this.fx.beam([[m.x + uniform(-0.5, 0.5), m.y + 0.8], [m.x + uniform(-0.5, 0.5), m.y - 0.8]], '#9fe8ff', 0.05, 0.08, 0.3);
+    if ((is('burn') || is('acid')) && b.hp <= 0 && !b.beaten) { b.beaten = true; b.age = 0; this.down++; this.flop(b); }
+    if (is('acid') && b.hp < -20) { this.fx.vapor(m, { shades: { base: '#8ee000', light: '#d0ff70', dark: '#4f8a00' } }); this.remove(b); return; }
+    const up = is('float') || is('bubble');
+    if (b.on.bubble && !is('bubble')) { b.on.bubble = 0; this.fx.sound('pop'); this.fx.ring(m.x, m.y, 1.2, '#7ac8ff'); this.flop(b); }
+    if (b.doll) {
+      if (b.statue) b.doll.slow(0.97);
+      if (is('dance') && Math.random() < 0.08) b.doll.push(m.x + uniform(-0.5, 0.5), m.y + uniform(-0.8, 0.8), uniform(-5, 5), uniform(0, 9), 0.4);
+      if (is('shock') && Math.random() < 0.2) b.doll.push(m.x + uniform(-0.5, 0.5), m.y + uniform(-0.8, 0.8), uniform(-6, 6), uniform(-3, 6), 0.3);
+      if (up) { b.doll.slow(0.99); b.doll.drift(0, 5 * H); }
+      if (is('glue')) b.doll.slow(0.8);
+      b.doll.step(this.map, up ? 0 : GRAVITY);
+      if (!Number.isFinite(b.doll.middle.x + b.doll.middle.y) || b.doll.middle.y < -3) this.remove(b);
+      return;
+    }
+    const k = b.keys, held = b.statue || is('glue') || is('shock');
+    if (b.moves && !held) {
+      if ((b.think -= H) <= 0) { const panic = is('burn') || is('acid'); b.think = uniform(0.4, panic ? 0.7 : 2.2); b.go = panic ? pick([-1, 1]) : pick([-1, -1, 1, 1, 0]); b.hop = Math.random() < 0.5; k.slide = Math.random() < 0.15; k.down = Math.random() < 0.15; b.jumpFor = b.hop ? uniform(0.1, 0.35) : 0; }
+      if (b.body.x < this.map.x0 + 1.2) b.go = 1; else if (b.body.x > this.map.x1 - 1.2) b.go = -1;
+      const wall = b.go && this.inside(b.body.x + b.go * 0.9, b.body.y + 0.6); if (wall && b.body.ground && b.jumpFor <= -0.1) { b.jumpFor = 0.35; if (Math.random() < 0.3) b.go *= -1; }
+      else if (b.body.wall && b.jumpFor <= -0.12) { b.go = -b.body.wall; b.think = uniform(0.5, 1.5); if (Math.random() < 0.6) b.jumpFor = 0.3; } // off the wall
+      b.jumpFor = (b.jumpFor ?? 0) - H;
+      Object.assign(k, { left: b.go < 0, right: b.go > 0, jump: b.jumpFor > 0 });
+    } else Object.assign(k, NO_KEYS);
+    if (is('dance')) { Object.assign(k, NO_KEYS); b.body.face = sin(this.time * 9) > 0 ? 1 : -1; if (b.body.ground && Math.random() < 0.03) b.body.vy = 5; }
+    if (up) { b.body.vy += (2.2 - b.body.vy) * 0.04 + GRAVITY * H; b.body.ground = false; }
+    stepBody(b.body, k, this.map, H, { ...CAN, move: !held && !up, speed: 0.75 }, null);
+    if (!Number.isFinite(b.body.x + b.body.y)) this.remove(b);
+  }
+
+  // ---- Shooting ----
+  /** The nearest one in front, or anywhere when way is 0. */
+  nearest(x, y, way = 0, reach = Infinity, not = null) { let best = null, far = reach; for (const b of this.bots) { const m = this.middle(b), d = hypot(m.x - x, m.y - y) + (b.beaten ? 9 : 0); if (d < far && (!way || (m.x - x) * way > 0.2) && !not?.has(b)) { best = b; far = d; } } return best; }
+  /** The angle a gun should point at to hit the nearest bot in front, from 0 straight ahead to up and down. */
+  aim(gun, x, y, way) {
+    const t = this.nearest(x, y, way), { shot } = gun;
+    if (!t) return shot.lob ? 0.9 : shot.g > 10 && !shot.walk ? 0.35 : 0;
+    const m = this.middle(t), dx = max(0.3, abs(m.x - x)), dy = m.y - y;
+    if (!shot.g || shot.sky || shot.beam) return max(-1.3, min(1.3, atan2(dy, dx)));
+    const v2 = shot.v ** 2, under = v2 * v2 - shot.g * (shot.g * dx * dx + 2 * dy * v2);
+    if (under < 0) return PI / 4;
+    const [low, high] = [-1, 1].map((k) => max(-1.3, min(1.45, Math.atan((v2 + k * sqrt(under)) / (shot.g * dx)))));
+    return shot.lob && this.open(x, y, high, way, shot, dx) ? high : low;
+  }
+  /** Is there nothing in the way of an arc? */
+  open(x, y, a, way, { v, g }, dx) { for (let t = 0.03; cos(a) * v * t < dx - 1; t += 0.03) if (this.inside(x + cos(a) * v * t * way, y + sin(a) * v * t - (g * t * t) / 2)) return false; return true; }
+  /** x, y: the end of the barrel. angle: in the world, 0 is right. spot: where a call from the sky goes. Returns whether it went off. */
+  fire(gun, x, y, angle, spot = null) {
+    if (this.time < this.ready) return false;
+    this.ready = this.time + 1 / gun.rate;
+    const { body } = this.me, way = cos(angle) < 0 ? -1 : 1;
+    if (this.inside(x, y)) { x = body.x; y = body.y + 1.2; }
+    const from = this.nearest(x, y, way), to = spot ?? (from ? this.middle(from) : { x: max(this.map.x0 + 1, min(this.map.x1 - 1, x + way * 8)), y: 0 });
+    for (let i = 0; i < (gun.burst ?? 1); i++) {
+      const go = () => this.volley(gun, i ? this.me.body.x + cos(angle) * 0.9 : x, i ? this.me.body.y + 1.3 + sin(angle) * 0.9 : y, angle, to);
+      if (i) this.later.push({ at: this.time + i * 0.06, go }); else go();
+    }
+    if (gun.kick) { body.vx -= cos(angle) * gun.kick; body.vy -= sin(angle) * gun.kick * 0.8; if (gun.kick > 6) { body.lock = 0.1; body.vy += 3; } }
+    return true;
+  }
+  volley(gun, x, y, angle, to) {
+    const { shot, n = 1, spread = 0 } = gun;
+    this.fx.sound(gun.sound, gun.rate > 12 ? 0.35 : 0.8);
+    for (let i = 0; i < n; i++) {
+      const a = angle + (gun.fan ? (i - (n - 1) / 2) * spread : uniform(-spread, spread)), s = gun.colors ? { ...shot, color: gun.colors[i % gun.colors.length] } : shot;
+      if (s.beam) this.beam(s, x, y, a);
+      else if (s.sky) this.later.push({ at: this.time + i * 0.14, go: () => this.fromSky(s, max(this.map.x0 + 0.5, min(this.map.x1 - 0.5, to.x + (i - (n - 1) / 2) * 1.7)), to.y) });
+      else if (s.magnet) this.magnet(x, y, a);
+      else this.add(s, x, y, cos(a) * s.v * (n > 1 && !gun.fan ? uniform(0.85, 1.1) : 1), sin(a) * s.v);
+    }
+  }
+  add(spec, x, y, vx, vy) {
+    if (this.shots.length >= MOST_SHOTS) this.shots.shift();
+    const s = { ...spec, x, y, vx, vy, r: spec.r ?? 0.07, age: 0, left: spec.bounce ?? 0, through: spec.pierce ?? 0, hit: new Map(), turn: Math.random() * 6 };
+    if (s.color === 'any') s.color = pick(COLORS);
+    this.shots.push(s); return s;
+  }
+  fromSky(s, x, y) {
+    const top = this.map.solids.find((o) => o.y > 5 && !o.kind && o.w > 20)?.y - 0.4 || 14;
+    if (s.sky === 'bolt') { this.zones.push({ kind: 'mark', x, y: 0, r: 0.6, age: 0, life: 0.2, color: '#9fe8ff' }); this.later.push({ at: this.time + 0.18, go: () => { this.fx.beam([[x + uniform(-1, 1), top], [x, max(0, y)]], '#d8f6ff', 0.22, 0.3, 0.8); this.fx.sound('zap'); this.blast(x, max(0.3, y), 1.7, 170, { quiet: true, fx: 'shock', dur: 2 }); } }); return; }
+    if (s.sky === 'ion') { this.zones.push({ kind: 'ion', x, y: 0, r: 1.3, age: 0, life: 1.7, top, color: s.color }); this.fx.sound('ray'); return; }
+    this.add(s, x + (s.slant ?? 0) * -7, top, (s.slant ?? 0) * 12, -s.v).until = y + 1.4; // through every platform above them
+  }
+  /** Hits at once, everything on its line. */
+  beam(s, x, y, a) {
+    const points = [[x, y]], hit = new Set();
+    let dx = cos(a), dy = sin(a), left = s.pierce ?? 0, turns = s.reflect ?? 0, reach = s.reach ?? 60, done = false;
+    for (let d = 0; d < reach && !done; d += 0.1) {
+      const nx = x + dx * 0.1, ny = y + dy * 0.1;
+      if (nx < this.map.x0 || nx > this.map.x1 || ny < 0 || ny > 15 || (!s.walls && this.inside(nx, ny))) {
+        if (turns-- > 0) { points.push([x, y]); if (this.inside(nx, y) || nx < this.map.x0 || nx > this.map.x1) dx = -dx; else dy = -dy; continue; }
+        break;
+      }
+      x = nx; y = ny;
+      for (const b of [...this.bots]) if (!hit.has(b) && this.far(b, x, y) < (s.width ?? 0.06)) { hit.add(b); this.strike(b, s, x, y, dx * (s.push ?? 4), dy * (s.push ?? 4) + 1); if (left-- <= 0) { done = true; break; } }
+    }
+    points.push([x, y]);
+    this.fx.beam(points, s.color, s.width ?? 0.06, s.stay ?? 0.14, s.jag ?? 0);
+    if (s.chain) { let at = [x, y]; for (let i = 0; i < s.chain && hit.size; i++) { const b = this.nearest(...at, 0, 6, hit); if (!b) break; const m = this.middle(b); hit.add(b); this.fx.beam([at, [m.x, m.y]], s.color, 0.06, 0.16, 0.5); this.strike(b, s, m.x, m.y, uniform(-4, 4), 5); at = [m.x, m.y]; } }
+    if (!hit.size) this.fx.dust(x, y, 0, 3, s.color);
+  }
+  strike(b, s, x, y, vx, vy) {
+    if (s.fx && Math.random() < (s.chance ?? 1)) this.affect(b, s.fx, s.dur, s);
+    if (s.dmg) this.hurt(b, s.dmg, x, y, vx, vy, { die: s.die, blood: !s.clean }); else if (abs(vx) + abs(vy) > 1 && s.push) this.hurt(b, 0, x, y, vx, vy, { blood: false });
+  }
+  magnet(x, y, a) {
+    const tx = x + cos(a) * 1.4, ty = y + sin(a) * 1.4;
+    for (const b of this.bots) { const m = this.middle(b), dx = tx - m.x, dy = ty - m.y, d = hypot(dx, dy); if (d > 14 || (m.x - x) * cos(a) < -1) continue; this.flop(b); b.doll.slow(0.9); const v = min(9, d * 5); b.doll.drift((dx / (d || 1)) * v * 0.3, (dy / (d || 1)) * v * 0.3 + 0.9); }
+    if (Math.random() < 0.5) this.fx.ring(tx, ty, 1, '#f5261b');
+  }
+  blast(x, y, r, dmg = 150, { quiet = false, nuke = false, fx = null, dur = 3, color = null } = {}) {
+    if (!quiet) { this.fx.blast(x, y, r, nuke, color); }
+    for (const b of [...this.bots]) {
+      const d = max(0, this.far(b, x, y)); if (d > r) continue;
+      const m = this.middle(b), dx = m.x - x, dy = m.y - y + 0.6, far = hypot(dx, dy) || 1, k = 1 - (d / r) * 0.7, v = (nuke ? 34 : 13 + r * 2) * k;
+      if (fx) this.affect(b, fx, dur);
+      this.hurt(b, dmg * k * (b.beaten ? 1 : 1.2), x + dx * 0.5, y + dy * 0.5, (dx / far) * v, (dy / far) * v + 5, { die: k > 0.62 ? 'gib' : '' });
+    }
+    const { body } = this.me, dx = body.x - x, dy = body.y + 0.9 - y, d = hypot(dx, dy); // your own bangs only throw you
+    if (d < r + 0.3 && !quiet) { const v = min(20, 8 + r * 2.4) * (1 - (d / (r + 0.3)) * 0.5); body.vx += (dx / (d || 1)) * v; body.vy = max(body.vy, (dy / (d || 1)) * v * 0.7 + 5); body.lock = 0.12; body.ground = false; }
+  }
+
+  // ---- What flies ----
+  end(s, b = null) {
+    if (!this.shots.includes(s)) return;
+    this.shots = this.shots.filter((o) => o !== s);
+    if (s.blast) this.blast(s.x, s.y, s.blast, s.boom, { nuke: s.nuke, fx: s.blastFx, dur: s.dur, color: s.blastColor }); else if (!b && !s.lodge) this.fx.dust(s.x, s.y, 0, 2, s.color ?? '#8fbdf3');
+    if (s.zone) this.zones.push({ ...s.zone, x: s.x, y: s.y, age: 0 });
+    if (s.zone?.sound) this.fx.sound(s.zone.sound);
+    if (s.split) for (let i = 0; i < s.split.n; i++) { const a = s.split.round ? (i / s.split.n) * 2 * PI : uniform(0.5, PI - 0.5), v = s.split.shot.v * uniform(0.6, 1.1); this.add(s.split.shot, s.x, s.y + 0.1, cos(a) * v, sin(a) * v); }
+    if (s.spill) this.fx.spill(s.x, s.y, s.vx, s.vy, s.color);
+  }
+  stepShot(s) {
+    s.age += H; s.turn += H * (s.spin ?? 0) * (s.vx < 0 ? 1 : -1);
+    if (s.stuck) { const on = s.stuck.bot; if (on) { if (!this.bots.includes(on)) s.stuck = null; else { const m = this.middle(on); s.x = m.x + s.stuck.dx; s.y = m.y + s.stuck.dy; } } }
+    if (s.fuse && s.age > s.fuse) { this.end(s); return; }
+    if (s.age > (s.life ?? 2.5)) { if (s.stuck || !s.blast) { this.shots = this.shots.filter((o) => o !== s); if (s.zone || s.split) { this.shots.push(s); this.end(s); } } else this.end(s); return; }
+    if (s.prox && s.age > 0.5 && this.bots.some((b) => !b.beaten && this.far(b, s.x, s.y) < s.prox)) { this.end(s); return; }
+    if (s.stuck) return;
+    if (s.home) { const t = this.nearest(s.x, s.y, 0, 25); if (t) { const m = this.middle(t), v = hypot(s.vx, s.vy), want = atan2(m.y - s.y, m.x - s.x), now = atan2(s.vy, s.vx); let turn = want - now; turn = atan2(sin(turn), cos(turn)); const a = now + max(-s.home * H, min(s.home * H, turn)) + uniform(-1, 1) * (s.wild ?? 0) * H; s.vx = cos(a) * v; s.vy = sin(a) * v; } }
+    if (s.walk) { const t = this.nearest(s.x, s.y, 0, 25), way = t ? sign(this.middle(t).x - s.x) || 1 : sign(s.vx) || 1; s.vx += (way * s.walk - s.vx) * 4 * H; if (abs(s.vy) < 0.6 && Math.random() < 0.03) s.vy = uniform(4, 10); }
+    if (s.ret && s.age > 0.45) { const { body } = this.me, dx = body.x - s.x, dy = body.y + 1.1 - s.y, d = hypot(dx, dy) || 1; s.vx += (dx / d) * 75 * H; s.vy += (dy / d) * 75 * H; const v = hypot(s.vx, s.vy); if (v > s.v * 1.2) { s.vx *= (s.v * 1.2) / v; s.vy *= (s.v * 1.2) / v; } if (d < 0.8) { this.shots = this.shots.filter((o) => o !== s); return; } }
+    if (s.boost) { const k = 1 + s.boost * H; s.vx *= k; s.vy *= k; }
+    if (s.wave) s.y += cos(s.age * 22) * s.wave * H;
+    if (s.zap && Math.random() < 0.07) { const t = this.nearest(s.x, s.y, 0, s.zap); if (t) { const m = this.middle(t); this.fx.beam([[s.x, s.y], [m.x, m.y]], s.color, 0.06, 0.12, 0.5); this.fx.sound('zap', 0.4); this.affect(t, 'shock', 1); this.hurt(t, 22, m.x, m.y, uniform(-4, 4), 4); } }
+    if (s.smoke && Math.random() < 0.6) this.fx.dust(s.x, s.y, 0, 1, Math.random() < 0.4 ? s.smoke : '#a7adb8');
+    if (s.bounce || s.walk) {
+      const hits = stepBall(s, this.map, H, { gravity: s.g ?? 0, bounce: s.bouncy ?? 0.55, grip: s.grip ?? 0.98 });
+      if (hits.length && !s.walk) { if (hits[0].force > 4) this.fx.sound('bounce', 0.3); if (s.left-- <= 0 && !s.fuse) { this.end(s); return; } }
+    } else {
+      s.vy -= (s.g ?? 0) * H;
+      const parts = Math.ceil((hypot(s.vx, s.vy) * H) / 0.25) || 1;
+      for (let i = 0; i < parts; i++) {
+        s.x += (s.vx * H) / parts; s.y += (s.vy * H) / parts;
+        const wall = !s.ghost && this.inside(s.x, s.y);
+        if (wall && !(s.y > s.until)) {
+          if (s.stick || s.lodge) { s.stuck = {}; if (s.lodge) { s.age = 0; s.life = s.lodge; } s.x -= (s.vx * H) / parts; s.y -= (s.vy * H) / parts; } else this.end(s);
+          return;
+        }
+        if (this.touch(s)) return;
+      }
+    }
+    if (s.x < this.map.x0 - 1 || s.x > this.map.x1 + 1 || s.y < -1 || s.y > 17 || !Number.isFinite(s.x + s.y)) { this.shots = this.shots.filter((o) => o !== s); return; }
+    if (s.bounce || s.walk) this.touch(s);
+  }
+  /** Returns whether that was the end of it. */
+  touch(s) {
+    if (s.age < (s.arm ?? 0)) return false;
+    for (const b of [...this.bots]) {
+      if (this.far(b, s.x, s.y) > s.r || this.time < (s.hit.get(b) ?? 0)) continue;
+      if (s.stick) { const m = this.middle(b); s.stuck = { bot: b, dx: s.x - m.x, dy: s.y - m.y }; return true; }
+      const v = hypot(s.vx, s.vy) || 1, push = s.push ?? (s.dmg ?? 0) * 0.12;
+      s.hit.set(b, this.time + (s.again ?? 99));
+      this.strike(b, s, s.x, s.y, (s.vx / v) * push, (s.vy / v) * push + push * 0.2);
+      if (s.through-- <= 0) { this.end(s, b); return true; }
+    }
+    return false;
+  }
+
+  // ---- What stays for a while ----
+  stepZone(z) {
+    z.age += H;
+    if (z.age > z.life) { this.zones = this.zones.filter((o) => o !== z); if (z.kind === 'hole') { this.fx.ring(z.x, z.y, 5, '#8b3dff'); this.fx.shake(0.4); this.fx.sound('boom', 0.6); } return; }
+    if (z.kind === 'tornado') { z.x += z.way * 3.4 * H; if (z.x < this.map.x0 + 1 || z.x > this.map.x1 - 1) z.way *= -1; if (Math.random() < 0.5) this.fx.dust(z.x + uniform(-1, 1), uniform(0, 5), 0, 1, '#9fb4cf'); }
+    if (z.kind === 'ion' && z.age > 0.7) { if (!z.on) { z.on = true; this.fx.sound('boom'); this.fx.shake(0.5); } if (Math.random() < 0.4) this.fx.dust(z.x + uniform(-1.3, 1.3), 0.1, uniform(-1, 1), 1, z.color); }
+    if (z.kind === 'fire' && Math.random() < 0.45) this.fx.dust(z.x + uniform(-z.r, z.r), z.y + uniform(0, 0.5), 0, 1, pick(['#ff7a1a', '#ffd23e', '#f5261b']));
+    for (const b of [...this.bots]) {
+      const m = this.middle(b), dx = z.x - m.x, dy = z.y - m.y, d = hypot(dx, dy) || 0.01;
+      if (z.kind === 'hole' && d < z.r) { this.flop(b); if (d < 0.6) { if (!b.beaten) this.down++; this.fx.vapor(m, { shades: { base: '#111214', light: '#8b3dff', dark: '#4a1d99' } }); this.remove(b); continue; } const f = 130 / (0.8 + d * 0.5); b.doll.slow(0.985); b.doll.drift((dx / d) * f * H + (dy / d) * 14 * H, (dy / d) * f * H - (dx / d) * 14 * H + GRAVITY * H); }
+      if (z.kind === 'tornado' && abs(dx) < 1.8 && m.y < 8) { this.flop(b); b.doll.slow(0.985); b.doll.drift(dx * 40 * H + sin(this.time * 14 + b.id) * 60 * H, (GRAVITY + 26 - m.y * 5) * H); b.hp -= 10 * H; }
+      if (z.kind === 'ion' && z.on && abs(dx) < z.r) { b.hp = 0; this.hurt(b, 99, m.x, m.y, 0, 0, { die: 'vapor' }); }
+      if (z.kind === 'fire' && abs(dx) < z.r + 0.2 && abs(dy) < 1.6) b.on.burn = this.time + 2.5;
+      if (z.kind === 'disco' && d < z.r) b.on.dance = this.time + 0.4;
+    }
+  }
+
+  step(dt) { this.rest = min(this.rest + dt, 0.1); while (this.rest >= H) { this.rest -= H; this.tick(); } }
+  tick() {
+    this.time += H;
+    if (this.later.length) { const due = this.later.filter((l) => l.at <= this.time); this.later = this.later.filter((l) => l.at > this.time); for (const l of due) l.go(); }
+    for (const z of [...this.zones]) this.stepZone(z);
+    for (const s of [...this.shots]) if (this.shots.includes(s)) this.stepShot(s);
+    for (const b of [...this.bots]) this.stepBot(b);
+  }
+}
+return { MOST_BOTS, STATUE, World };
+})();
+
+// ---- js/rules/playground.js ----
+const $rules_playground = (() => {
+// Playground: everyone has one to themselves for three minutes. What happens in it only happens on their own screen
+// (../playground/), so the host just keeps the time.
+const { block, hall, mirrored, pad, platform } = $rules_maps;
+const { GameMode } = $rules_mode;
+
+const MATCH = 180, CHEST = 0; // seconds; where the chest stands
+
+class Playground extends GameMode {
+  static key = 'playground';
+  static minPlayers = 1;
+
+  constructor(room) { super(room); this.left = MATCH; }
+  buildMap() {
+    const map = hall(18, 15, { gallery: false });
+    map.solids.push(platform(-2.5, 6.4, 5), ...mirrored([platform(4.5, 3.2, 4.5), platform(10, 6, 4), block(13.4, 0, 0.9, 4), platform(4.5, 9.2, 4), platform(12, 10.4, 3.5), pad(15.6)]));
+    return map;
+  }
+  start() { this.players.forEach((p) => this.onJoin(p)); }
+  onJoin(player) { this.room.teleport(player, CHEST - 3, 0, 1); }
+  tick(dt) { if ((this.left -= dt) <= 0) this.room.finish({ winner: null, title: "Time's up!", lines: ['Hope you had fun.'] }); }
+  state() { return { left: Number(Math.max(0, this.left).toFixed(1)) }; }
+}
+return { MATCH, CHEST, Playground };
+})();
+
+// ---- js/modes/playground.js ----
+const $modes_playground = (() => {
+// Playground: a chest with 70 guns, ragdolls, bots that run about. All of it only exists on this screen; see ../playground/.
+const { INK, TEAMS } = $colors;
+const { Figure } = $figure;
+const { GUNS } = $playground_guns;
+const { drawGun, drawShot } = $playground_looks;
+const { STATUE, World } = $playground_world;
+const { CHEST } = $rules_playground;
+
+const $ = (id) => document.getElementById(id), { cos, sin, atan2, hypot, max, min, PI } = Math;
+const toned = (hex, to, k) => `rgb(${[1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - k) + to * k)).join()})`;
+const shadesOf = (color) => ({ base: color, light: toned(color, 255, 0.35), dark: toned(color, 0, 0.35) });
+const WHITE = { base: '#ffffff', light: '#ffffff', dark: '#dbe6f5' };
+
+function createMode(ctx) {
+  const { hud, sound, stage, me } = ctx;
+  let gun = null, chosen = 0, open = false, lid = 0, trigger = false, left = 180, beeped = 0, time = 0, beams = [], flash = 0, mouse = null, angle = 0, kick = 0;
+  const paints = new Map();
+  me.ballKey = true;
+  hud.keys('Space shoot   E chest   B ragdoll   N moving bot   X clear   A D run   W jump, twice in the air   Ctrl slide   Or aim and shoot with the mouse');
+  hud.banner('Your own playground', 'Grab a gun from the chest and spawn somebody', 3);
+
+  const world = new World(ctx.map, me, {
+    sound: (name, loud = 1) => sound.play(name, loud),
+    dust: (...a) => stage.dust(...a), ring: (...a) => stage.ring(...a), shake: (k) => stage.shake(k),
+    blood: (x, y, dx, dy, many) => stage.gore.spray(x, y, dx * 0.7, dy * 0.7, many),
+    spill: (x, y, vx, vy, color) => stage.gore.spray(x, y, -vx * 0.12, 3, 3, color),
+    gib(x, y, shades, bx, by) { stage.gore.burst(x, y, shades, bx, by); sound.play('splat'); },
+    shatter(x, y, shades) { stage.burst(x, y, shades, 0, 1, 60); stage.burst(x, y, WHITE, 0, 0, 14); sound.play('shatter'); },
+    vapor(m, { shades }) { stage.burst(m.x, m.y - 0.8, { base: '#4a4d55', light: '#8a8f99', dark: INK }, 0, -2, 34); for (const c of [shades.base, shades.light, '#ffffff']) stage.dust(m.x, m.y, 0, 14, c); },
+    confetti(m, many) { for (const c of ['#f5261b', '#0f5bff', '#ffc61a', '#16a34a', '#ff5fb0']) stage.burst(m.x, m.y - 0.6, shadesOf(c), 0, 4, many / 5); },
+    blast(x, y, r, nuke, color) {
+      if (color) { stage.ring(x, y, r * 1.5, color); stage.dust(x, y, 0, 14, color); stage.shake(0.08); return; }
+      stage.blast(x, y, r); stage.shake(nuke ? 1 : min(0.5, r * 0.15)); sound.play(nuke ? 'nuke' : 'boom', nuke ? 1 : 0.35 + r * 0.2);
+      if (nuke) { flash = 1; for (const k of [0.6, 1, 1.5]) stage.ring(x, y, r * k * 1.6, '#ff7a1a'); }
+    },
+    beam: (points, color, width, life, jag) => { beams.push({ points, color, width, life, age: 0, jag }); if (beams.length > 120) beams.shift(); },
+  });
+
+  const other = () => (ctx.self?.shades === TEAMS.blue ? TEAMS.red : TEAMS.blue); // never my own color
+
+  // ---- The chest ----
+  const near = () => Math.abs(me.body.x - CHEST) < 1.7 && me.body.y < 1.5;
+  const rows = [], list = $('chest-list');
+  function build() {
+    list.replaceChildren();
+    let group = '';
+    GUNS.forEach((item, i) => {
+      if (item.group !== group) { group = item.group; const h = document.createElement('li'); h.className = 'group'; h.textContent = group; h.setAttribute('role', 'presentation'); list.append(h); }
+      const li = document.createElement('li'), icon = document.createElement('canvas'), text = document.createElement('div'), b = document.createElement('b'), small = document.createElement('small'), g = icon.getContext('2d');
+      icon.width = 176; icon.height = 88; g.translate(62, 47); g.scale(76, -76); drawGun(g, item.look);
+      li.setAttribute('role', 'option'); li.id = `gun-${i}`; b.textContent = item.name; small.textContent = item.about; text.append(b, small); li.append(icon, text);
+      li.onclick = () => { choose(i); take(); };
+      rows.push(li); list.append(li);
+    });
+  }
+  function choose(i) {
+    rows[chosen]?.removeAttribute('aria-selected');
+    chosen = (i + GUNS.length) % GUNS.length;
+    rows[chosen].setAttribute('aria-selected', 'true'); list.setAttribute('aria-activedescendant', rows[chosen].id);
+    const row = rows[chosen]; list.scrollTop = row.offsetTop - list.clientHeight / 2 + row.offsetHeight / 2;
+    $('chest-count').textContent = `${chosen + 1} of ${GUNS.length}`;
+  }
+  function show() { ctx.letGo(); hud.banner('', '', 0); if (!rows.length) build(); open = true; $('chest').hidden = false; choose(chosen); sound.play('chest'); }
+  function close() { if (!open) return; open = false; $('chest').hidden = true; }
+  function take() { gun = GUNS[chosen]; world.ready = 0; close(); sound.play('pickup'); hud.banner(gun.name, gun.about, 1.6); }
+  /** To the first gun of the next or previous group. */
+  function jump(way) { const firsts = GUNS.map((g, i) => (i && GUNS[i - 1].group === g.group ? -1 : i)).filter((i) => i >= 0), at = firsts.findLastIndex((i) => i <= chosen); choose(firsts[(at + way + firsts.length) % firsts.length]); }
+  const onWheel = (e) => { e.preventDefault(); choose(max(0, min(GUNS.length - 1, chosen + (Math.sign(e.deltaY) || 0)))); sound.play('tick', 0.5); };
+  $('chest').addEventListener('wheel', onWheel, { passive: false });
+
+  // ---- Aiming: by itself, or at the mouse once that moves ----
+  const idle = () => open || ctx.over || 'paused' in document.body.dataset;
+  const onMove = (e) => { mouse = { x: e.clientX, y: e.clientY, at: performance.now(), down: mouse?.down ?? false }; };
+  const onDown = (e) => { if (e.button || e.target.id !== 'game' || idle()) return; onMove(e); mouse.down = true; };
+  const onUp = () => { if (mouse) { mouse.down = false; mouse.at = performance.now(); } };
+  addEventListener('mousemove', onMove); addEventListener('mousedown', onDown); addEventListener('mouseup', onUp); addEventListener('blur', onUp);
+  const byMouse = () => mouse && !trigger && (mouse.down || performance.now() - mouse.at < 2500);
+  function point() {
+    const b = me.body, x = b.x, y = b.y + (b.slide ? 0.55 : 1.25);
+    if (byMouse()) { const m = stage.at(mouse.x, mouse.y), a = atan2(m.y - y, m.x - x); me.look = cos(a) < 0 ? -1 : 1; return { x, y, a, spot: m }; }
+    me.look = null;
+    const up = world.aim(gun, x, y, b.face); return { x, y, a: b.face > 0 ? up : PI - up, spot: null };
+  }
+
+  function glow(points, color, width) {
+    const { g, X, Y, scale } = stage;
+    g.lineJoin = 'round'; g.beginPath(); for (const [x, y] of points) g.lineTo(X(x), Y(y));
+    const alpha = g.globalAlpha; g.strokeStyle = color; g.globalAlpha = alpha * 0.35; g.lineWidth = scale * width * 3.2; g.stroke(); g.globalAlpha = alpha; g.lineWidth = scale * width * 1.4; g.stroke(); g.strokeStyle = '#ffffff'; g.lineWidth = scale * width * 0.6; g.stroke();
+  }
+  const jagged = (points, by) => points.flatMap(([x, y], i) => { if (!i) return [[x, y]]; const [px, py] = points[i - 1], n = Math.ceil(hypot(x - px, y - py) / 0.6), out = []; for (let k = 1; k < n; k++) out.push([px + ((x - px) * k) / n + (Math.random() - 0.5) * by, py + ((y - py) * k) / n + (Math.random() - 0.5) * by]); return [...out, [x, y]]; });
+  function zone(z) {
+    const { g, X, Y, scale } = stage, k = min(1, z.age * 4, (z.life - z.age) * 3);
+    if (z.kind === 'hole') {
+      for (let i = 5; i >= 1; i--) { g.strokeStyle = i % 2 ? '#8b3dff' : '#c9a2ff'; g.globalAlpha = 0.5 * k; g.lineWidth = scale * 0.09; g.beginPath(); for (let q = 0; q < 22; q++) { const a = q * 0.24 + time * (7 - i) + i, r = scale * k * (0.6 + i * 0.42 + q * 0.02); g.lineTo(X(z.x) + cos(a) * r, Y(z.y) + sin(a) * r * 0.75); } g.stroke(); }
+      g.globalAlpha = 1; g.fillStyle = '#08090c'; g.beginPath(); g.arc(X(z.x), Y(z.y), scale * 0.75 * k * (1 + 0.05 * sin(time * 30)), 0, 7); g.fill();
+    } else if (z.kind === 'tornado') {
+      for (let i = 0; i < 9; i++) { const y = i * 0.75, w = (0.35 + i * 0.2) * k, x = z.x + sin(time * 9 + i * 0.7) * 0.25; g.strokeStyle = i % 2 ? '#7f97b8' : '#b9c9df'; g.globalAlpha = 0.75 * k; g.lineWidth = scale * 0.3; g.beginPath(); g.ellipse(X(x), Y(y + 0.2), scale * w, scale * 0.16, 0, time * 12 + i, time * 12 + i + 4.6); g.stroke(); }
+    } else if (z.kind === 'ion') {
+      const on = z.on ? min(1, (z.life - z.age) * 3) : 0, w = scale * z.r * (on ? on : 0.08), high = Y(0) - Y(z.top);
+      g.globalAlpha = on ? 0.75 : 0.4 + 0.4 * sin(time * 50); g.fillStyle = z.color; g.fillRect(X(z.x) - w, Y(z.top), w * 2, high); if (on) { g.fillStyle = '#ffffff'; g.fillRect(X(z.x) - w * 0.55, Y(z.top), w * 1.1, high); }
+    } else if (z.kind === 'disco') {
+      for (let i = 0; i < 12; i++) { const a = time * 1.4 + i * 0.5236; g.globalAlpha = 0.28 * k; g.fillStyle = ['#ff5fb0', '#1fb6ff', '#ffc61a', '#16a34a'][i % 4]; g.beginPath(); g.moveTo(X(z.x), Y(z.y)); g.lineTo(X(z.x + cos(a) * z.r), Y(z.y + sin(a) * z.r)); g.lineTo(X(z.x + cos(a + 0.26) * z.r), Y(z.y + sin(a + 0.26) * z.r)); g.closePath(); g.fill(); }
+      g.globalAlpha = 1; stage.ball(z.x, z.y, 0.42, { color: '#c9d3e3', spin: time * 2 });
+    } else if (z.kind === 'mark') { g.globalAlpha = 0.6; g.fillStyle = z.color; g.beginPath(); g.ellipse(X(z.x), Y(0), scale * z.r, scale * 0.12, 0, 0, 7); g.fill(); }
+    g.globalAlpha = 1;
+  }
+  function drawChest() {
+    const { g, X, Y, scale } = stage;
+    g.save(); g.translate(X(CHEST), Y(0)); g.scale(scale, -scale);
+    const box = (c, x, y, w, h) => { g.fillStyle = c; g.fillRect(x, y, w, h); };
+    if (lid > 0.05) { g.globalAlpha = lid; g.fillStyle = 'rgba(255,214,90,.45)'; g.beginPath(); g.moveTo(-0.65, 0.7); g.lineTo(0.65, 0.7); g.lineTo(1.3, 2.6); g.lineTo(-1.3, 2.6); g.closePath(); g.fill(); g.globalAlpha = 1; }
+    box('#8a5a2b', -0.8, 0, 1.6, 0.7); box('#6d4520', -0.8, 0, 1.6, 0.16); box('#a87038', -0.8, 0.54, 1.6, 0.16);
+    for (const x of [-0.8, 0.66]) box('#ffc61a', x, 0, 0.14, 0.7);
+    g.save(); g.translate(-0.8, 0.7); g.rotate(lid * 1.25); box('#a87038', 0, 0, 1.6, 0.26); box('#c98a4a', 0, 0.17, 1.6, 0.09); for (const x of [0, 1.46]) box('#ffc61a', x, 0, 0.14, 0.26); g.restore();
+    box('#ffc61a', -0.12, 0.46, 0.24, 0.3); box(INK, -0.035, 0.52, 0.07, 0.13);
+    g.restore();
+    if (near() && !open && !ctx.over) stage.sign('E', CHEST, 1.55);
+  }
+
+  return {
+    world, // for tests and for looking around
+    hides: (v) => !v.me, // the others are in their own playground
+    onState(s) {
+      left = s.left;
+      hud.score({ blue: world.bots.length, blueNote: world.bots.length === 1 ? 'bot' : 'bots', red: world.down, redNote: 'down', time: left, note: 'Playground' });
+      const second = Math.ceil(left); if (second <= 5 && second > 0 && second !== beeped && !ctx.over) { beeped = second; sound.play('beep', 0.7); }
+      if (ctx.over) { close(); trigger = false; }
+    },
+    onMenu(code, repeat) {
+      if (!open) return false;
+      if (code === 'KeyW' || code === 'ArrowUp') { choose(chosen - 1); sound.play('tick', 0.5); } else if (code === 'KeyS' || code === 'ArrowDown') { choose(chosen + 1); sound.play('tick', 0.5); } else if (code === 'KeyA' || code === 'ArrowLeft') jump(-1); else if (code === 'KeyD' || code === 'ArrowRight') jump(1);
+      else if (repeat) return true; else if (code === 'Space' || code === 'Enter') take(); else if (code === 'Escape' || code === 'KeyE') close();
+      return true;
+    },
+    onPress(code) {
+      if (ctx.over) return;
+      if (code === 'Space') trigger = true; else if (code === 'KeyE') { if (near()) show(); } else if (code === 'KeyB') world.spawn(false, other()); else if (code === 'KeyN') world.spawn(true, other()); else if (code === 'KeyX') world.clear();
+    },
+    onRelease(code) { if (code === 'Space') trigger = false; },
+    update(dt) {
+      time += dt; flash = max(0, flash - dt * 1.1); kick *= Math.exp(-14 * dt); lid += ((open ? 1 : 0) - lid) * (1 - Math.exp(-14 * dt));
+      const { self } = ctx; if (!self) return;
+      if (gun && !ctx.over) {
+        const p = point(); angle = atan2(sin(p.a), cos(p.a) * (me.look ?? me.body.face));
+        if (!open && (trigger || mouse?.down) && world.fire(gun, p.x + cos(p.a) * 0.85, p.y + sin(p.a) * 0.85, p.a, p.spot)) { kick = min(1, 0.3 + (gun.kick ?? 0) * 0.08); if (gun.kick > 4) stage.shake(0.2); }
+        self.figure.gun = { angle: angle + kick * 0.35, look: gun.look };
+      } else { me.look = null; self.figure.gun = null; }
+      world.step(dt);
+      hud.prompt(ctx.over || open ? '' : !gun ? (near() ? 'Press E to open the chest' : 'Go to the chest') : !world.bots.length && !world.down ? 'B spawns a ragdoll, N a bot that moves' : '');
+    },
+    behind() { drawChest(); for (const z of world.zones) zone(z); },
+    draw(dt) {
+      const { g, X, Y, scale } = stage;
+      for (const b of world.bots) {
+        const m = world.middle(b); let shades = b.statue ? STATUE[b.statue.kind] : b.shades;
+        if (!b.statue && b.paint) { if (!paints.has(b.paint)) paints.set(b.paint, shadesOf(b.paint)); shades = paints.get(b.paint); }
+        if (world.time - b.hitAt < 0.05) shades = WHITE;
+        if (b.doll) b.doll.draw(stage, shades, b.head);
+        else {
+          b.figure ??= new Figure(b.id); b.figure.head = b.head;
+          if (!b.statue || !b.figure.body) b.figure.update(dt, { ...b.body });
+          stage.person({ figure: b.figure, draw: b.body, shades, size: b.size });
+        }
+        if (b.on.bubble > world.time) drawShot(stage, { art: 'bubble', color: '#8fdcff', x: m.x, y: m.y, r: 1.15 * b.size, vx: 0, vy: 0 }, time);
+      }
+      for (const s of world.shots) {
+        if (s.rope) { g.strokeStyle = '#c98a3c'; g.lineWidth = scale * 0.04; g.beginPath(); g.moveTo(X(me.body.x), Y(me.body.y + 1.2)); g.lineTo(X(s.x), Y(s.y)); g.stroke(); }
+        drawShot(stage, s, time);
+      }
+      beams = beams.filter((b) => (b.age += dt) < b.life + dt);
+      for (const b of beams) { g.globalAlpha = max(0.05, 1 - b.age / (b.life + dt)); glow(b.jag ? jagged(b.points, b.jag) : b.points, b.color, b.width); }
+      g.globalAlpha = 1;
+      if (gun && !ctx.over && byMouse()) { const m = stage.at(mouse.x, mouse.y); g.strokeStyle = INK; g.lineWidth = scale * 0.06; g.beginPath(); g.arc(X(m.x), Y(m.y), scale * 0.3, 0, 7); g.stroke(); }
+    },
+    cover() { if (flash > 0) { const { g } = stage; g.fillStyle = `rgba(255,255,255,${min(1, flash * 1.3)})`; g.fillRect(0, 0, g.canvas.width, g.canvas.height); } },
+    dispose() {
+      close(); list.replaceChildren(); $('chest').removeEventListener('wheel', onWheel);
+      removeEventListener('mousemove', onMove); removeEventListener('mousedown', onDown); removeEventListener('mouseup', onUp); removeEventListener('blur', onUp);
+      me.ballKey = false; me.look = null; if (ctx.self) ctx.self.figure.gun = null;
+    },
+  };
 }
 return { default: createMode };
 })();
@@ -2366,116 +3141,6 @@ class PropHunt extends GameMode {
 return { LOOK, HIDE, SEEK, LIVES, seekersFor, PropHunt };
 })();
 
-// ---- js/rules/powers.js ----
-const $rules_powers = (() => {
-// What the commands in the chat give you, only in the lobby: /admingun a rocket launcher, /mirror a forcefield that sends
-// rockets back, /brexit legs that cut people in half when you slide into them, /overpowered no waiting between two rockets.
-const { toBody } = $rules_ball;
-const { number } = $rules_mode;
-
-const SPEED = 26, RELOAD = 0.8;       // metres a second; seconds between two shots
-const BLAST = 2.4;                    // metres from the bang to a body
-const DEAD = 2;                       // seconds before they are back
-const FIELD = 1.6;                    // metres around the middle of somebody with a forcefield
-const ARMS = 0.32;                    // how fast somebody without legs is
-const LIFE = 4, STEEP = 1.1;                 // seconds a rocket flies; how far up or down it can be aimed
-const FASTER = 1.12, BOUNCES = 14;           // every forcefield makes it faster; between two of them it has to end some day
-const MOST = 60;                             // rockets in the air at once
-const SHARP = 4;                             // metres a second a slide needs to cut
-const round = (v) => Math.round(v * 100) / 100;
-
-const middle = (p) => ({ x: p.x, y: p.y + (p.slide || p.half ? 0.45 : 0.9) });
-const inside = (map, x, y) => map.solids.find((s) => !s.gone && !s.only && x > s.x && x < s.x + s.w && y > s.y && y < s.y + s.h);
-/** Where a rocket starts: the shoulder. */
-const muzzle = (p) => ({ x: p.x, y: p.y + (p.slide || p.half ? 0.6 : 1.4) });
-/** Aims by itself at the nearest of `targets` in front that can be hit from here. Returns the angle, 0 is straight ahead. */
-function aimAt(p, targets, map) {
-  const from = muzzle(p);
-  let best = 0, nearest = Infinity;
-  for (const q of targets) {
-    const to = middle(q), dx = (to.x - from.x) * p.face, dy = to.y - from.y, far = Math.hypot(dx, dy), a = Math.atan2(dy, dx);
-    if (dx < 0.3 || Math.abs(a) > STEEP || far >= nearest) continue;
-    let free = true;
-    for (let d = 0.3; d < far && free; d += 0.25) free = !inside(map, from.x + (dx * p.face * d) / far, from.y + (dy * d) / far);
-    if (free) { best = a; nearest = far; }
-  }
-  return best;
-}
-
-class Powers {
-  constructor(room) { this.room = room; this.list = []; this.next = 1; }
-
-  get people() { return [...this.room.players.values()].filter((p) => !p.dead); }
-  fire(p, m) {
-    const { room } = this, a = number(m.a, -STEEP, STEEP), f = number(m.f, -1, 1) < 0 ? -1 : 1;
-    if (room.playing || !p.armed || p.dead || room.shoving.duel || this.list.length >= MOST || (!p.fast && room.time < (p.reloaded ?? 0))) return;
-    p.reloaded = room.time + RELOAD;
-    this.list.push({ id: this.next++, by: p, ...muzzle(p), vx: Math.cos(a) * SPEED * f, vy: Math.sin(a) * SPEED, age: 0, bounces: 0 });
-    room.event('rocket', { id: p.id });
-  }
-
-  tick(dt) {
-    const { room } = this;
-    if (room.playing) return;
-    for (const p of room.players.values()) if (p.dead && room.time >= p.dead) { this.revive(p); room.mode.onJoin(p); }
-    this.cut();
-    for (const r of [...this.list]) {
-      const parts = Math.ceil((Math.hypot(r.vx, r.vy) * dt) / 0.25);
-      for (let i = 0; i < parts && this.list.includes(r); i++) {
-        r.x += (r.vx * dt) / parts; r.y += (r.vy * dt) / parts;
-        const mirror = this.people.find((p) => p.mirror && p !== r.by && Math.hypot(r.x - middle(p).x, r.y - middle(p).y) < FIELD);
-        if (mirror && r.bounces < BOUNCES) { this.sendBack(r, mirror); break; }
-        const { x0, x1 } = room.map, out = r.x < x0 || r.x > x1 || r.y < 0 || (r.age += dt / parts) > LIFE;
-        if (out || inside(room.map, r.x, r.y) || this.near(r, 0.6).length) this.bang(r);
-      }
-    }
-  }
-  /** Return to sender: straight at whoever shot it, and now it is the rocket of whoever has the forcefield. */
-  sendBack(r, p) {
-    const to = middle(r.by), dx = to.x - r.x, dy = to.y - r.y, far = Math.hypot(dx, dy), speed = Math.hypot(r.vx, r.vy) * FASTER;
-    if (this.room.players.has(r.by.id) && !r.by.dead && far > 0.01) { r.vx = (dx / far) * speed; r.vy = (dy / far) * speed; } else { r.vx *= -FASTER; r.vy *= -FASTER; }
-    r.by = p; r.age = 0; r.bounces++;
-    this.room.event('mirror', { id: p.id, x: round(r.x), y: round(r.y) });
-  }
-  /** Who can be hurt there. Never whoever it belongs to, and nobody in a forcefield. */
-  near(r, far) { return this.people.filter((p) => p !== r.by && !p.mirror && toBody(r, p).far < far); }
-  bang(r) {
-    const { room } = this, hit = this.near(r, BLAST), { by } = r;
-    this.list = this.list.filter((o) => o !== r);
-    room.event('boom', { r: r.id, x: round(r.x), y: round(r.y), by: by.id, hit: hit.map((p) => [p.id, round(p.x), round(p.y)]) });
-    // Your own rocket only throws you
-    if (room.players.has(by.id) && !by.dead && toBody(r, by).far < BLAST) room.push(by, (Math.sign(by.x - r.x) || 1) * 9, 13, 0.12);
-    for (const p of hit) this.kill(p);
-  }
-
-  /** Whoever slides into somebody with /brexit takes their legs off. */
-  cut() {
-    for (const p of this.people) {
-      if (!p.brexit || !p.slide || Math.abs(p.vx) < SHARP) continue;
-      for (const q of this.people) {
-        if (q === p || q.half || Math.abs(q.x - p.x) > 0.85 || q.y > p.y + 0.85 || q.y < p.y - 1.1) continue;
-        q.half = true;
-        this.room.control(q);
-        this.room.event('cut', { by: p.id, id: q.id, x: round(q.x), y: round(q.y), way: Math.sign(p.vx) });
-      }
-    }
-  }
-
-  /** Gone for a moment. The room keeps dead people still, whatever the mode says. */
-  kill(p) { p.dead = this.room.time + DEAD; this.room.control(p); }
-  /** In one piece again. */
-  revive(p) { p.dead = 0; p.half = false; this.room.control(p); }
-  clear() { this.list = []; for (const p of this.room.players.values()) if (p.dead || p.half) this.revive(p); }
-  /** For everyone's screen; empty parts are left out. */
-  state() {
-    if (this.room.playing) return {};
-    const some = (list) => (list.length ? list : undefined), who = (key) => some([...this.room.players.values()].filter((p) => p[key]).map((p) => p.id));
-    return { guns: who('armed'), mirrors: who('mirror'), brexits: who('brexit'), fast: who('fast'), halves: who('half'), dead: who('dead'), rockets: some(this.list.map((r) => [r.id, r.x, r.y, r.vx, r.vy].map(round))) };
-  }
-}
-return { SPEED, RELOAD, BLAST, DEAD, FIELD, ARMS, middle, muzzle, aimAt, Powers };
-})();
-
 // ---- js/rules/tag.js ----
 const $rules_tag = (() => {
 // Competitive tag: one tagger and one runner in the arena for 15 seconds. A tag swaps them; whoever is it at the end loses.
@@ -2712,14 +3377,16 @@ const { Dodgeball } = $rules_dodgeball;
 const { Honeycomb } = $rules_honeycomb;
 const { Lobby } = $rules_lobby;
 const { PropHunt } = $rules_prophunt;
-const { ARMS, Powers } = $rules_powers;
+const { Playground } = $rules_playground;
 const { Shoving } = $rules_shove;
 const { Soccer } = $rules_soccer;
 const { Tag } = $rules_tag;
 const { Volleyball } = $rules_volleyball;
 
-const RULES = { lobby: Lobby, dodgeball: Dodgeball, tag: Tag, soccer: Soccer, volleyball: Volleyball, prophunt: PropHunt, honeycomb: Honeycomb };
-const MODES = { dodgeball: 'Dodgeball', tag: 'Tag', soccer: 'Soccer', volleyball: 'Volleyball', prophunt: 'Prop hunt', honeycomb: 'Honeycomb' };
+const RULES = { lobby: Lobby, dodgeball: Dodgeball, tag: Tag, soccer: Soccer, volleyball: Volleyball, prophunt: PropHunt, honeycomb: Honeycomb, playground: Playground };
+/** How many people each mode needs. */
+const NEEDS = Object.fromEntries(Object.entries(RULES).map(([key, rules]) => [key, rules.minPlayers]));
+const MODES = { dodgeball: 'Dodgeball', tag: 'Tag', soccer: 'Soccer', volleyball: 'Volleyball', prophunt: 'Prop hunt', honeycomb: 'Honeycomb', playground: 'Playground' };
 const RESULT_TIME = 9, STEP = 1 / 60;
 
 const cleanName = (value, fallback, size = 16) =>
@@ -2736,9 +3403,6 @@ class Player {
     this.x = this.y = 0;    // the feet
     this.vx = this.vy = 0;
     this.flags = 17;        // see body.js
-    this.armed = this.mirror = this.brexit = this.fast = false; // what they typed in the chat, see powers.js
-    this.dead = 0;          // blown up until this time
-    this.half = false;      // without legs
     this.color = null;      // overrides the team colour, '#rrggbb'
     this.ctl = {};
     this.warp = 0;          // counts teleports, so older positions are ignored
@@ -2764,7 +3428,6 @@ class Room {
     this.time = 0;          // of the rules: stands still during a grapple
     this.clock = 0;         // never stands still, for the screens
     this.shoving = new Shoving(this);
-    this.powers = new Powers(this);
     this.nextId = 1;
     this.ticks = 0;
     this.behind = 0;
@@ -2808,7 +3471,6 @@ class Room {
         Object.assign(player, { x, y, vx, vy, flags: m.f & 255 });
       } else if (m.t === 'act') {
         if (m.k === 'shove' || m.k === 'mash') this.shoving.act(player, m.k, m.n);
-        else if (m.k === 'fire') this.powers.fire(player, m);
         else if (this.resultLeft === null) this.mode.onAction(player, String(m.k), m);
       } else if (m.t === 'chat') say(this, player, m.text);
       else if (player.id !== this.host) {
@@ -2832,7 +3494,6 @@ class Room {
   begin(key) {
     this.resultLeft = null;
     this.shoving.reset();
-    this.powers.clear();
     for (const player of this.players.values()) {
       Object.assign(player, { team: null, color: null, data: {}, vx: 0, vy: 0 });
       this.control(player);
@@ -2866,14 +3527,14 @@ class Room {
     if (!this.players.size) return;
     this.clock += dt;
     this.ticks++;
-    if (this.resultLeft === null) { this.guard(() => { if (this.shoving.tick(dt)) return; this.time += dt; this.powers.tick(dt); this.mode.tick(dt); }); }
+    if (this.resultLeft === null) { this.guard(() => { if (!this.shoving.tick(dt)) { this.time += dt; this.mode.tick(dt); } }); }
     else { this.time += dt; if ((this.resultLeft -= dt) <= 0) this.begin('lobby'); }
     if (this.ticks % 2 === 0) this.sendState();
   }
   sendState() {
     const everyone = {};
     for (const p of this.players.values()) everyone[p.id] = [p.x, p.y, p.vx, p.vy].map(round).concat(p.flags);
-    const shared = JSON.stringify({ t: 'state', time: round(this.clock), players: everyone, mode: this.mode.state(), duel: this.shoving.duel?.n, ...this.powers.state() });
+    const shared = JSON.stringify({ t: 'state', time: round(this.clock), players: everyone, mode: this.mode.state(), duel: this.shoving.duel?.n });
     for (const p of this.players.values()) {
       const extra = this.mode.stateFor(p);
       p.send(extra ? `${shared.slice(0, -1)},"mine":${JSON.stringify(extra)}}` : shared, true);
@@ -2898,15 +3559,13 @@ class Room {
   }
   /** What the player may do. Only sent when it changes, so it is fine to call every tick. */
   control(player, { move = true, jump = true, slide = true, wall = true, speed = 1 } = {}) {
-    let wanted = { move, jump, slide, wall, speed };
-    if (player.dead || player.half) wanted = { move: !player.dead, jump: false, slide: false, wall: false, speed: ARMS, half: player.half };
-    wanted.half ??= false;
+    const wanted = { move, jump, slide, wall, speed };
     if (Object.keys(wanted).every((k) => wanted[k] === player.ctl[k])) return;
     player.ctl = wanted;
     player.send({ t: 'ctl', ...wanted });
   }
 }
-return { MODES, cleanName, Player, Room };
+return { NEEDS, MODES, cleanName, Player, Room };
 })();
 
 // ---- js/rules/bots.js ----
@@ -3165,7 +3824,7 @@ const $net = (() => {
 const { Bot } = $rules_bots;
 const { cleanName, MODES, Player, Room } = $rules_room;
 
-const PREFIX = 'molk2h-'; // changes when old copies could not play along
+const PREFIX = 'molk2i-'; // changes when old copies could not play along
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const OPTIONS = { reliable: true, serialization: 'raw' };
 const BACKLOG = 64 * 1024, BIGGEST = 16 * 1024, SILENT = 9000;
@@ -3497,10 +4156,14 @@ function createSound() {
     post: () => { tone(1100, 1050, 0.6, 0.3, 'triangle'); tone(1730, 1700, 0.4, 0.15); },
     tag: () => { hiss(2200, 0.06, 0.6); tone(700, 1100, 0.14, 0.35, 'square'); },
     boom: () => { tone(150, 32, 0.6, 0.9); hiss(420, 0.6, 0.9, 0.4); hiss(2600, 0.18, 0.5, 0.6); },
-    rocket: () => { hiss(700, 0.5, 0.7, 0.5); hiss(2400, 0.25, 0.4, 0.7); tone(190, 60, 0.25, 0.6); },
     splat: () => { hiss(380, 0.3, 0.9, 0.8, 0.03); hiss(900, 0.14, 0.6, 1.5, 0.1); tone(130, 45, 0.25, 0.5, 'triangle', 0.02); for (let i = 0; i < 5; i++) hiss(500 + Math.random() * 700, 0.06, 0.35, 3, 0.25 + Math.random() * 0.5); },
     slice: () => { hiss(5200, 0.16, 0.5, 2); tone(2600, 900, 0.14, 0.2, 'sawtooth'); },
-    mirror: () => { tone(520, 1500, 0.16, 0.35, 'triangle'); tone(780, 2200, 0.28, 0.2, 'sine', 0.03); hiss(3200, 0.12, 0.25); },
+    shot: () => { hiss(1900, 0.09, 0.7, 0.6); tone(240, 60, 0.09, 0.5, 'square'); }, heavy: () => { hiss(900, 0.22, 0.9, 0.5); tone(150, 38, 0.2, 0.9); hiss(3000, 0.06, 0.6); }, light: () => { hiss(2600, 0.045, 0.5, 0.8); tone(320, 110, 0.05, 0.3, 'square'); },
+    pew: () => tone(1700, 240, 0.16, 0.25, 'sawtooth'), ray: () => { tone(900, 2100, 0.07, 0.25, 'square'); tone(2100, 300, 0.24, 0.25, 'sine', 0.06); }, zap: () => { hiss(4200, 0.16, 0.6, 1.5); tone(90, 70, 0.16, 0.5, 'sawtooth'); }, hum: () => tone(140, 170, 0.07, 0.18, 'sawtooth'),
+    launch: () => { tone(260, 70, 0.16, 0.7); hiss(700, 0.2, 0.5, 0.6); }, whoosh: () => { hiss(700, 0.5, 0.7, 0.5); hiss(2400, 0.25, 0.4, 0.7); tone(190, 60, 0.25, 0.6); }, flame: () => hiss(520 + Math.random() * 300, 0.13, 0.4, 0.5), spray: () => hiss(2600 + Math.random() * 900, 0.09, 0.2, 0.8),
+    freeze: () => { tone(1500, 2600, 0.2, 0.18); hiss(6000, 0.25, 0.3, 2); }, shatter: () => { for (let i = 0; i < 6; i++) tone(1800 + Math.random() * 2400, 1500, 0.12, 0.14, 'triangle', i * 0.02); hiss(5000, 0.2, 0.5); }, magic: () => [700, 980, 1400].forEach((f, i) => tone(f, f * 1.2, 0.16, 0.2, 'triangle', i * 0.05)), hole: () => { tone(60, 28, 1.4, 0.9, 'sawtooth'); hiss(200, 1.2, 0.5, 0.6); },
+    twang: () => { tone(380, 160, 0.12, 0.4, 'triangle'); hiss(1500, 0.06, 0.3); }, blade: () => { tone(1900, 1300, 0.2, 0.18, 'sawtooth'); hiss(5200, 0.16, 0.35, 2); }, chicken: () => { tone(700, 1150, 0.07, 0.3, 'sawtooth'); tone(1150, 620, 0.16, 0.3, 'sawtooth', 0.08); }, buzz: () => tone(230, 260, 0.2, 0.2, 'sawtooth'), pop: () => tone(420, 1300, 0.06, 0.35), party: () => { hiss(2500, 0.12, 0.6); [784, 988, 1175].forEach((f, i) => tone(f, f, 0.12, 0.2, 'square', 0.05 + i * 0.05)); },
+    piano: () => [98, 104, 147, 156, 233, 247, 311].forEach((f, i) => tone(f, f * 0.98, 1.1, 0.2, 'triangle', i * 0.008)), nuke: () => { tone(90, 20, 2.2, 1); hiss(160, 2.2, 1, 0.4); hiss(1200, 0.7, 0.8, 0.4); }, chest: () => { tone(180, 320, 0.22, 0.3, 'sawtooth'); tone(660, 990, 0.2, 0.2, 'triangle', 0.15); }, tick: () => tone(900, 860, 0.03, 0.12, 'square'),
     chat: () => tone(720, 880, 0.07, 0.15, 'triangle'),
     wrong: () => { tone(220, 105, 0.32, 0.45, 'sawtooth'); tone(160, 70, 0.4, 0.4, 'square', 0.12); },
     shove: () => { hiss(800, 0.14, 0.5, 0.7); tone(210, 90, 0.14, 0.4); }, grapple: () => { tone(120, 48, 0.3, 0.8); hiss(1500, 0.12, 0.5); tone(330, 660, 0.2, 0.2, 'square', 0.06); }, mash: () => tone(300, 420, 0.05, 0.25, 'triangle'),
@@ -3535,8 +4198,6 @@ return { createSound };
 // ---- js/gore.js ----
 const $gore = (() => {
 // What is left of people who were blown up: pieces that bounce around, and blood that sticks to what it hits.
-const { INK } = $colors;
-
 const BLOOD = ['#8f0a06', '#b30f08', '#6d0503'], MEAT = '#d8564c', BONE = '#fff4e6';
 const DROPS = 420, STAINS = 520, PIECES = 90, DRY = 14, LIE = 9; // most at once; seconds stains and pieces stay
 // Every piece of a body, around its own middle, in metres: the shape, how high it sat, and where it was torn off
@@ -3549,11 +4210,10 @@ const BODY = [
 ];
 const some = (list) => list[Math.floor(Math.random() * list.length)], spread = (k) => (Math.random() - 0.5) * 2 * k;
 
-const LEGS = { shape: [[-0.13, 0.42], [0.13, 0.42], [0.2, 0.1], [0.24, -0.34], [0.42, -0.36], [0.42, -0.43], [0.15, -0.43], [0.07, 0], [0, 0.16], [-0.1, 0], [-0.24, -0.43], [-0.02, -0.43], [-0.02, -0.36], [-0.14, -0.34], [-0.2, 0.1]], torn: [[0, 0.42, 0.15]] };
 function createGore(stage) {
   let drops = [], stains = [], pieces = [];
   const inside = (map, x, y) => map.solids.find((s) => !s.gone && !s.only && x > s.x && x < s.x + s.w && y > s.y && y < s.y + s.h);
-  const drop = (x, y, vx, vy, size) => { if (drops.length < DROPS) drops.push({ x, y, vx, vy, size, color: some(BLOOD), age: 0 }); };
+  const drop = (x, y, vx, vy, size, color = null) => { if (drops.length < DROPS) drops.push({ x, y, vx, vy, size, color: color ?? some(BLOOD), age: 0 }); };
   function stain(d, s) {
     // The side it came in through
     const [, side, x, y] = [[d.y - s.y, 'below', d.x, s.y], [s.y + s.h - d.y, 'top', d.x, s.y + s.h], [d.x - s.x, 'side', s.x, d.y], [s.x + s.w - d.x, 'side', s.x + s.w, d.y]].reduce((a, b) => (b[0] < a[0] ? b : a));
@@ -3564,20 +4224,15 @@ function createGore(stage) {
   return {
     clear() { drops = []; stains = []; pieces = []; },
     /** Somebody standing at x, y is torn apart by a bang at bx, by. */
-    burst(x, y, shades, bx, by, half = false) {
+    burst(x, y, shades, bx, by) {
       const dx = x - bx, dy = y + 0.9 - by, far = Math.hypot(dx, dy) || 1, fx = (dx / far) * 9, fy = (dy / far) * 6 + 5;
-      BODY.forEach((part, i) => (half && (i === 2 || i > 4) ? 0 : pieces.push({ ...part, x: x + spread(0.15), y: y + part.at, vx: fx + spread(8), vy: fy + Math.random() * 9, turn: Math.random() * 6, spin: spread(16), color: i % 2 ? shades.base : shades.light, age: 0, bleed: 0 })));
+      BODY.forEach((part, i) => pieces.push({ ...part, x: x + spread(0.15), y: y + part.at, vx: fx + spread(8), vy: fy + Math.random() * 9, turn: Math.random() * 6, spin: spread(16), color: i % 2 ? shades.base : shades.light, age: 0, bleed: 0 }));
       for (let i = 0; i < 9; i++) { const r = 0.07 + Math.random() * 0.08; pieces.push({ x, y: y + 0.6 + Math.random(), vx: fx + spread(11), vy: fy + Math.random() * 10, turn: 0, spin: spread(20), color: i % 3 ? MEAT : BONE, shape: i % 3 ? [[-r, -r * 0.7], [r, -r], [r * 0.8, r], [-r * 0.6, r * 0.8]] : [[-0.16, -0.03], [0.16, -0.03], [0.16, 0.03], [-0.16, 0.03]], torn: [], age: 0, bleed: 0 }); }
       pieces = pieces.slice(-PIECES);
       for (let i = 0; i < 130; i++) { const a = Math.random() * 6.3, v = 3 + Math.random() * 15; drop(x + spread(0.25), y + 0.3 + Math.random() * 1.3, fx * 0.6 + Math.cos(a) * v, fy * 0.6 + Math.sin(a) * v, 0.05 + Math.random() ** 2 * 0.16); }
     },
-    /** Cut through at the waist by somebody who slides `way`: the legs go flying, the rest stays alive. */
-    cut(x, y, shades, way) {
-      pieces.push({ ...LEGS, x, y: y + 0.5, vx: way * 6, vy: 8, turn: 0, spin: -way * 9, color: shades.dark, age: 0, bleed: 0 });
-      for (let i = 0; i < 110; i++) drop(x + spread(0.2), y + 0.75 + spread(0.12), way * Math.random() * 9 + spread(5), 2 + Math.random() * 11, 0.05 + Math.random() ** 2 * 0.14);
-    },
-    /** From somebody who crawls on. */
-    bleed(x, y) { drop(x + spread(0.12), y + 0.2, spread(1), 0.5, 0.05 + Math.random() * 0.07); },
+    /** Blood, or paint in another color, flying off one point. */
+    spray(x, y, dx, dy, many, color = null) { for (let i = 0; i < many; i++) drop(x + spread(0.1), y + spread(0.1), dx * Math.random() + spread(3), dy * Math.random() + spread(3) + 1, 0.04 + Math.random() ** 2 * 0.11, color); },
     step(dt, map) {
       drops = drops.filter((d) => {
         d.vy -= 28 * dt; d.x += d.vx * dt; d.y += d.vy * dt;
@@ -3624,15 +4279,6 @@ function createGore(stage) {
         const a = Math.atan2(-d.vy, d.vx), r = d.size * scale, long = r * (1 + Math.min(2.5, Math.hypot(d.vx, d.vy) * 0.12));
         g.fillStyle = d.color; g.beginPath(); g.ellipse(X(d.x), Y(d.y), long, r * 0.8, a, 0, 7); g.fill();
       }
-    },
-    rocket(x, y, vx, vy, time) {
-      const { g, X, Y, scale } = stage, flame = 0.5 + 0.25 * Math.sin(time * 70);
-      g.save(); g.translate(X(x), Y(y)); g.rotate(Math.atan2(-vy, vx)); g.scale(scale, scale);
-      const flat = (fill, ...p) => { g.fillStyle = fill; g.beginPath(); for (let i = 0; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]); g.closePath(); g.fill(); };
-      flat('#ff7a1a', -0.3, -0.1, -0.3, 0.1, -0.35 - flame, 0); flat('#ffe08a', -0.3, -0.05, -0.3, 0.05, -0.3 - flame * 0.5, 0);
-      flat(INK, -0.32, -0.2, -0.12, -0.08, -0.12, 0.08, -0.32, 0.2);
-      flat('#3a3d45', -0.3, -0.08, 0.16, -0.08, 0.16, 0.08, -0.3, 0.08); flat('#f5261b', 0.12, -0.12, 0.42, 0, 0.12, 0.12);
-      g.restore();
     },
   };
 }
@@ -3713,6 +4359,8 @@ function createStage(canvas) {
     X, Y, get scale() { return scale; }, g,
     /** Mirrored, so that people who play on the right see themselves on the left. */
     set flipped(on) { flipped = on; }, get flipped() { return flipped; },
+    /** The place in the arena under a point of the window. */
+    at(x, y) { const k = canvas.width / innerWidth; return { x: (x * k - ox) / scale, y: (oy - y * k) / scale }; },
     build(next, { menu = 0 } = {}) { map = next; inset = menu; bits = []; stage.gore.clear(); fit(); },
     shake(amount) { shake = Math.min(0.5, Math.max(shake, amount)); },
     /** Somebody bursts into pieces of their colour. */
@@ -3723,10 +4371,10 @@ function createStage(canvas) {
     ring(x, y, size, color = INK) { add({ kind: 'ring', x, y, vx: 0, vy: 0, size, life: 0.28, age: 0, color, turn: 0, spin: 0 }); },
 
     /** A rocket goes off. */
-    blast(x, y) {
-      add({ kind: 'flash', x, y, vx: 0, vy: 0, size: 2.6, life: 0.3, age: 0, turn: 0, spin: 0 });
-      stage.ring(x, y, 3.4, '#ff7a1a'); stage.ring(x, y, 2.2);
-      for (let i = 0; i < 46; i++) { const a = Math.random() * 6.3, v = 3 + Math.random() * 16; add({ kind: 'dust', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, size: 0.14 + Math.random() * 0.36, life: 0.3 + Math.random() * 0.6, age: 0, color: ['#ffd23e', '#ff7a1a', '#4a4d55', '#8a8f99'][i % 4], turn: Math.random() * 6, spin: 4 }); }
+    blast(x, y, size = 2.6) {
+      add({ kind: 'flash', x, y, vx: 0, vy: 0, size, life: 0.3, age: 0, turn: 0, spin: 0 });
+      stage.ring(x, y, size * 1.3, '#ff7a1a'); stage.ring(x, y, size * 0.85);
+      for (let i = 0; i < 12 + size * 13; i++) { const a = Math.random() * 6.3, v = (3 + Math.random() * 16) * Math.sqrt(size / 2.6); add({ kind: 'dust', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, size: 0.14 + Math.random() * 0.36, life: 0.3 + Math.random() * 0.6, age: 0, color: ['#ffd23e', '#ff7a1a', '#4a4d55', '#8a8f99'][i % 4], turn: Math.random() * 6, spin: 4 }); }
     },
     begin(dt) {
       clock += dt; shake *= Math.exp(-9 * dt);
@@ -3747,23 +4395,18 @@ function createStage(canvas) {
       // Shadow on whatever is below
       let floor = 0; for (const s of map.solids) if (!s.only && !s.gone && d.x > s.x && d.x < s.x + s.w && s.y + s.h <= d.y + 0.1) floor = Math.max(floor, s.y + s.h);
       const high = d.y - floor; if (high < 7) { g.fillStyle = `rgba(50,105,185,${0.26 * (1 - high / 7)})`; g.beginPath(); g.ellipse(X(d.x), Y(floor) + scale * 0.03, scale * (0.42 + high * 0.03), scale * 0.09, 0, 0, 7); g.fill(); }
-      g.save(); g.translate(X(d.x), Y(d.y)); g.scale(scale, -scale); f.draw(g, v.shades); g.restore();
+      g.save(); g.translate(X(d.x), Y(d.y)); g.scale(scale * (v.size ?? 1), -scale * (v.size ?? 1)); f.draw(g, v.shades); g.restore();
     },
     name(v) {
       if (v.me || !v.draw) return;
       const size = Math.max(11 * (devicePixelRatio || 1), scale * 0.42);
       g.font = `700 ${size}px Rubik, sans-serif`; g.textAlign = 'center'; g.lineJoin = 'round'; g.lineWidth = size * 0.28; g.strokeStyle = 'rgba(255,255,255,.92)'; g.fillStyle = INK;
-      const y = Y(v.draw.y + (v.draw.slide || v.draw.half ? 1.15 : 2.05)); g.save(); g.translate(X(v.draw.x), y); if (flipped) g.scale(-1, 1); g.strokeText(v.name, 0, 0); g.fillText(v.name, 0, 0); g.restore();
+      const y = Y(v.draw.y + (v.draw.slide ? 1.15 : 2.05)); g.save(); g.translate(X(v.draw.x), y); if (flipped) g.scale(-1, 1); g.strokeText(v.name, 0, 0); g.fillText(v.name, 0, 0); g.restore();
     },
-    /** The forcefield of /mirror. lit: 1 when something just hit it. */
-    field(d, size, lit = 0) {
-      const x = X(d.x), y = Y(d.y + (d.slide || d.half ? 0.45 : 0.9)), r = size * scale * (1 + lit * 0.12);
-      const shape = (l, turn) => { g.beginPath(); for (let i = 0; i < 8; i++) { const a = turn + (i / 8) * 6.2832; g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); } g.closePath(); };
-      shape(r, clock * 0.5); g.fillStyle = `rgba(110,200,255,${0.16 + lit * 0.45})`; g.fill(); g.strokeStyle = `rgba(20,140,235,${0.75 + lit * 0.25})`; g.lineWidth = scale * (0.06 + lit * 0.1); g.stroke();
-      shape(r * 0.86, -clock * 0.8); g.strokeStyle = 'rgba(255,255,255,.75)'; g.lineWidth = scale * 0.035; g.stroke();
-    },
+    /** A key to press, floating over something. */
+    sign(text, x, y) { const s = scale * 0.32, cx = X(x), cy = Y(y) - Math.sin(clock * 4) * scale * 0.06; g.fillStyle = INK; g.fillRect(cx - s, cy - s, s * 2, s * 2); g.fillStyle = '#ffffff'; g.font = `400 ${s * 1.3}px "Archivo Black", Rubik, sans-serif`; g.textAlign = 'center'; g.fillText(text, cx, cy + s * 0.46); },
     /** A small arrow over your own head, so you never lose yourself. */
-    you(d, color = INK) { const x = X(d.x), y = Y(d.y + (d.slide || d.half ? 1.2 : 2.1)) - Math.sin(clock * 5) * scale * 0.06, s = scale * 0.2; g.fillStyle = color; g.beginPath(); g.moveTo(x - s, y - s * 1.1); g.lineTo(x + s, y - s * 1.1); g.lineTo(x, y); g.closePath(); g.fill(); },
+    you(d, color = INK) { const x = X(d.x), y = Y(d.y + (d.slide ? 1.2 : 2.1)) - Math.sin(clock * 5) * scale * 0.06, s = scale * 0.2; g.fillStyle = color; g.beginPath(); g.moveTo(x - s, y - s * 1.1); g.lineTo(x + s, y - s * 1.1); g.lineTo(x, y); g.closePath(); g.fill(); },
     /** look: { color, hot 0 to 1, spin, past: [[x, y], ...] with the newest first } */
     ball(x, y, r, { color = INK, spin = 0, hot = 0, past = null, trail = '#0f5bff', soccer = false } = {}) {
       if (past) past.forEach(([px, py], i) => { const k = 1 - (i + 1) / (past.length + 1); g.globalAlpha = 0.34 * k; g.fillStyle = trail; g.beginPath(); g.arc(X(px), Y(py), r * scale * (0.35 + 0.6 * k), 0, 7); g.fill(); });
@@ -3810,6 +4453,7 @@ const { createMe } = $me;
 const { default: createDodgeball } = $modes_dodgeball;
 const { default: createHoneycomb } = $modes_honeycomb;
 const { default: createLobby } = $modes_lobby;
+const { default: createPlayground } = $modes_playground;
 const { default: createPropHunt } = $modes_prophunt;
 const { default: createSoccer } = $modes_soccer;
 const { default: createTag } = $modes_tag;
@@ -3817,13 +4461,12 @@ const { createMusic } = $music;
 const { cleanInvite, createClock, createNet, Track } = $net;
 const { fromFlags } = $rules_body;
 const { Bot } = $rules_bots;
-const { aimAt, FIELD, RELOAD } = $rules_powers;
-const { cleanName, MODES, Room } = $rules_room;
+const { cleanName, MODES, NEEDS, Room } = $rules_room;
 const { createSound } = $sound;
 const { createStage } = $stage;
 
 const $ = (id) => document.getElementById(id);
-const CLIENTS = { lobby: createLobby, dodgeball: createDodgeball, tag: createTag, soccer: createSoccer, volleyball: createSoccer, prophunt: createPropHunt, honeycomb: createHoneycomb }; // volleyball is soccer with a net
+const CLIENTS = { lobby: createLobby, dodgeball: createDodgeball, tag: createTag, soccer: createSoccer, volleyball: createSoccer, prophunt: createPropHunt, honeycomb: createHoneycomb, playground: createPlayground }; // volleyball is soccer with a net
 const page = document.body.dataset;
 
 const store = {
@@ -3847,7 +4490,6 @@ function press(code) {
   if (held.has(code)) return;
   held.add(code);
   if (duel) { if (code === 'Space') { const n = duel.mash(); if (n) { send({ t: 'act', k: 'mash', n }); sound.play('mash', 0.6); } } return; }
-  if (code === 'Space' && me.armed) { fire(); return; }
   if (code === 'Space' && mode?.shoves) shove();
   mode?.onPress?.(code);
 }
@@ -3856,9 +4498,11 @@ function releaseAll() { for (const code of [...held]) release(code); }
 
 addEventListener('keydown', (e) => {
   if (page.screen !== 'game' || (typing(e) && e.code !== 'Escape')) return;
+  if (e.code === 'Escape' && playing() && mode?.onMenu?.('Escape')) { e.preventDefault(); return; }
   if (e.code === 'Escape') { setPaused(!('paused' in page)); return; }
   if (!playing()) return;
   if (!/^F\d+$/.test(e.code)) e.preventDefault(); // Ctrl is slide, so no Ctrl+S, Ctrl+D and so on
+  if (mode?.onMenu?.(e.code, e.repeat)) return; // a list is open, and it takes the keys, also when they repeat
   if (e.repeat) return;
   if (e.code === 'KeyT') { if (!duel) chat.show(); return; }
   if (page.mode === 'lobby' && room?.host === myId) { // the lobby without a mouse
@@ -3909,12 +4553,10 @@ function onMessage(m) {
     case 'state':
       clock.heard(m.time); lastState = m;
       for (const [id, p] of Object.entries(m.players)) { const v = view(id); v.track.push(m.time, p.slice(0, 4)); v.flags = p[4]; }
-      for (const v of players.values()) { v.dead = Boolean(m.dead?.includes(v.id)); v.half = Boolean(m.halves?.includes(v.id)); v.mirror = Boolean(m.mirrors?.includes(v.id)); v.brexit = Boolean(m.brexits?.includes(v.id)); v.fast = Boolean(m.fast?.includes(v.id)); v.armed = Boolean(m.guns?.includes(v.id)); if (v.me) me.armed = v.armed; }
-      flying(m);
       if (duel) { if (m.duel) duel.told(duel.turned ? [m.duel[1], m.duel[0]] : m.duel); break; } // everything stands still
       mode?.onState?.(m.mode, m.mine ?? null, m.time);
       break;
-    case 'ev': if (m.k === 'shove' || m.k === 'shoved') shoved(m); else if (m.k === 'rocket') launched(m); else if (m.k === 'boom') boom(m); else if (m.k === 'mirror') mirrored(m); else if (m.k === 'cut') cut(m); else mode?.onEvent?.(m); break;
+    case 'ev': if (m.k === 'shove' || m.k === 'shoved') shoved(m); else mode?.onEvent?.(m); break;
     case 'duel': grapple(m); break;
     case 'dueled': grappled(m); break;
     case 'warp': me.warpTo(m); break;
@@ -3923,63 +4565,6 @@ function onMessage(m) {
     case 'over': finished(m); break;
     case 'say': hud.notice(m.text); break;
     case 'chat': if (m.id) { chat.add(m.name, m.text, view(m.id).shades.dark); if (m.id !== myId) sound.play('chat'); } else chat.add(null, m.text); break;
-  }
-}
-// ---- What the commands in the chat do. The rules are in rules/powers.js ----
-const rockets = new Map(); // number -> { x, y, vx, vy, smoke }
-let fireReady = 0;
-/** Where this person's launcher points: at the nearest one in front. */
-const aim = (v) => (v.draw ? aimAt(v.draw, [...players.values()].filter((q) => q.id !== v.id && !q.dead && q.draw).map((q) => q.draw), map) : 0);
-function fire() {
-  const t = performance.now(), v = players.get(myId);
-  if (over || !v || (t < fireReady && !v.fast) || me.body.down > 0) return;
-  fireReady = t + RELOAD * 1000 + 20;
-  send({ t: 'act', k: 'fire', a: aim({ ...v, draw: me.body }), f: me.body.face });
-}
-function launched(m) {
-  const d = players.get(m.id)?.draw;
-  sound.play('rocket', m.id === myId ? 1 : 0.6);
-  if (d) stage.dust(d.x - d.face * 0.6, d.y + 1.4, -d.face, 12, '#8a8f99');
-  if (m.id === myId) stage.shake(0.15);
-}
-function flying(m) {
-  const ago = Math.min(0.2, Math.max(0, clock.server() - m.time)), there = new Set();
-  for (const [id, x, y, vx, vy] of m.rockets ?? []) { there.add(id); const r = rockets.get(id); if (!r || r.vx !== vx || r.vy !== vy) rockets.set(id, { x: x + vx * ago, y: y + vy * ago, vx, vy, smoke: 0 }); }
-  for (const id of rockets.keys()) if (!there.has(id)) rockets.delete(id);
-}
-function boom(m) {
-  rockets.delete(m.r);
-  const by = players.get(m.by)?.name ?? 'Someone', near = m.hit.some(([id]) => id === myId);
-  stage.blast(m.x, m.y); stage.shake(0.5); sound.play('boom');
-  if (m.hit.length) sound.play('splat');
-  for (const [id, x, y] of m.hit) {
-    const v = view(id);
-    stage.gore.burst(x, y, v.shades, m.x, m.y, v.half);
-    v.dead = true; v.goneUntil = performance.now() + 150; // others are shown a moment late
-    hud.feed(`${by} blew up ${v.name}`);
-  }
-  if (near) hud.banner('You were blown up!', `By ${by}`, 1.7); else if (m.by === myId && m.hit.length) hud.banner(m.hit.length > 1 ? `${m.hit.length} at once!` : 'Boom!', '', 0.8);
-}
-function mirrored(m) {
-  const v = view(m.id);
-  v.lit = 1; sound.play('mirror'); stage.ring(m.x, m.y, 1.2, '#1f9bf0');
-  if (m.id === myId) hud.banner('Return to sender!', '', 0.7);
-}
-function cut(m) {
-  const v = view(m.id), by = players.get(m.by)?.name ?? 'Someone';
-  v.half = true;
-  stage.gore.cut(m.x, m.y, v.shades, m.way); stage.shake(0.35); sound.play('slice'); sound.play('splat');
-  hud.feed(`${by} cut ${v.name} in half`);
-  if (m.id === myId) hud.banner('You were cut in half!', 'Crawl on with your arms', 2); else if (m.by === myId) hud.banner('Chop!', '', 0.8);
-}
-function drawFields(dt) {
-  for (const v of players.values()) { v.lit = Math.max(0, (v.lit ?? 0) - dt * 4); if (v.mirror && !v.dead && v.draw) stage.field(v.draw, FIELD, v.lit); }
-}
-function drawRockets(dt, time) {
-  for (const r of rockets.values()) {
-    r.x += r.vx * dt; r.y += r.vy * dt;
-    if ((r.smoke += dt) > 0.012) { r.smoke = 0; stage.dust(r.x - r.vx * 0.02, r.y - r.vy * 0.02, 0, 1, Math.random() < 0.3 ? '#ff7a1a' : '#a7adb8'); }
-    stage.gore.rocket(r.x, r.y, r.vx, r.vy, time);
   }
 }
 // ---- Shoving and grapples, the same in every mode ----
@@ -4024,7 +4609,7 @@ function begin(m) {
   hud.reset();
   page.mode = m.mode;
   music.setMood(m.mode === 'lobby' ? 'lobby' : 'match');
-  for (const v of players.values()) Object.assign(v.figure, { action: null, holding: false, charge: 0 });
+  for (const v of players.values()) Object.assign(v.figure, { action: null, holding: false, charge: 0, gun: null });
   mode = CLIENTS[m.mode](ctx);
   if (mode.shoves) me.ballKey = true; // Space shoves, W and up jump
   setLobbyNote();
@@ -4032,8 +4617,6 @@ function begin(m) {
 function endMode() {
   mode?.dispose?.();
   mode = duel = null; lastState = null;
-  rockets.clear(); me.armed = false;
-  for (const v of players.values()) v.dead = v.armed = v.mirror = v.brexit = v.fast = v.half = false;
 }
 function finished(m) {
   over = true;
@@ -4048,7 +4631,7 @@ function finished(m) {
 const ctx = {
   stage, me, players, hud, sound, clock,
   get map() { return map; }, get room() { return room; }, get myId() { return myId; }, get over() { return over; }, get self() { return players.get(myId); }, get state() { return lastState; },
-  shove,
+  shove, letGo: releaseAll,
   act: (k, data = {}) => send({ t: 'act', k, ...data }),
   player: (id) => players.get(String(id)),
 };
@@ -4078,12 +4661,12 @@ function roomChanged() {
   $('bots').hidden = !host;
   $('add-bot').disabled = room.players.length >= room.max;
   $('remove-bots').hidden = !net?.bots;
-  $('start').disabled = room.players.length < 2;
+  $('start').disabled = room.players.length < NEEDS[room.mode];
   setLobbyNote();
 }
 function setLobbyNote() {
   if (!room) return;
-  $('lobby-note').textContent = room.host !== myId ? 'Waiting for the host to start.' : room.players.length < 2 ? 'You need at least 2 players. B adds a bot.' : `Enter starts. 1 to ${Object.keys(MODES).length} change the gamemode, B adds a bot.`;
+  $('lobby-note').textContent = room.host !== myId ? 'Waiting for the host to start.' : room.players.length < NEEDS[room.mode] ? 'You need at least 2 players. B adds a bot.' : `Enter starts. 1 to ${Object.keys(MODES).length} change the gamemode, B adds a bot.`;
 }
 
 function entered() {
@@ -4247,18 +4830,14 @@ function frame(t) {
         v.draw = { x: p[0], y: p[1], vx: p[2], vy: p[3], ...fromFlags(v.flags) };
         if (was?.wall && !v.draw.wall && v.draw.vy > 9) stage.dust(v.draw.x, v.draw.y + 0.7, v.draw.face, 7); else if (was && !was.flip && v.draw.flip) stage.dust(v.draw.x, v.draw.y, 0, 7); else if (was && !was.slide && v.draw.slide) stage.dust(v.draw.x, v.draw.y, -v.draw.face, 7);
       }
-      v.draw.half = v.half; v.draw.sharp = v.brexit;
-      if (v.half && !v.dead && !duel && Math.random() < dt * (3 + Math.abs(v.draw.vx) * 3)) stage.gore.bleed(v.draw.x - v.draw.face * 0.35, v.draw.y);
       if (map.dive) v.draw.dive = true;
-      v.figure.gun = v.armed ? aim(v) : null;
       if (!duel) v.figure.update(dt, v.draw);
     }
     try { if (!duel) mode?.update?.(dt); } catch (error) { console.error(error); }
     const order = [...players.values()].sort((a, b) => a.me - b.me);
     try { mode?.behind?.(duel ? 0 : dt); } catch (error) { console.error(error); }
-    const hidden = (v) => v.dead || t < (v.goneUntil ?? 0) || mode?.hides?.(v);
+    const hidden = (v) => mode?.hides?.(v);
     for (const v of order) if (!hidden(v)) stage.person(v);
-    drawFields(duel ? 0 : dt); drawRockets(duel ? 0 : dt, time);
     try { mode?.draw?.(duel ? 0 : dt); } catch (error) { console.error(error); }
     for (const v of order) if (!hidden(v)) stage.name(v);
     if (me.draw && !hidden(ctx.self ?? {}) && !(page.mode === 'tag' && lastState?.mode?.it === myId)) stage.you(me.draw);
