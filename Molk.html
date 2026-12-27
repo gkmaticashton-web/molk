@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="molk-version" content="1798343473">
+  <meta name="molk-version" content="1798346446">
   <script>
 // Keeps Molk up to date. tools/build.py puts this first in Molk.html, apart from the game, so it still works if the game is broken.
 // A newer version from HOME is kept in this browser, and from then on this old file starts that one.
 (() => {
-  const HOME = 'https://raw.githubusercontent.com/gkmaticashton-web/molk/main/Molk.html', MINE = Number('1798343473'), COPY = 'molk-copy', TRIES = 'molk-tries';
+  const HOME = 'https://raw.githubusercontent.com/gkmaticashton-web/molk/main/Molk.html', MINE = Number('1798346446'), COPY = 'molk-copy', TRIES = 'molk-tries';
   const store = {
     get(key) { try { return localStorage.getItem(key); } catch { return null; } },
     set(key, value) { try { localStorage.setItem(key, value); return true; } catch { return false; } },
@@ -147,9 +147,24 @@ dialog::backdrop { background: #11121499; }
 #score .middle { background: var(--ink); flex-direction: column; gap: 0; }
 #banner { position: absolute; top: 22%; left: 0; right: 0; text-align: center; opacity: 0; transition: opacity .2s; }
 #banner.on { opacity: 1; }
+[data-mode=lobby] #banner { right: 306px; } /* next to the panel */
+[data-mode=lobby] #banner b { font-size: clamp(1.5rem, 3.6vw, 3rem); }
 #banner b { display: block; font: 400 clamp(2rem, 5vw, 4rem)/1.1 "Archivo Black", Rubik; text-wrap: balance; }
 #banner span { font-size: 1.2rem; white-space: pre-line; }
-#feed { position: absolute; left: 1rem; top: 5rem; display: grid; gap: .3rem; }
+#corner { position: absolute; left: 1rem; top: 1rem; width: min(320px, 28vw); display: grid; gap: .6rem; }
+#chat { background: #ffffffc7; color: var(--ink); text-shadow: none; font-size: .95rem; padding: .4rem .6rem; }
+#chat p { margin: 0; overflow-wrap: anywhere; }
+#chat-log { display: flex; flex-direction: column; gap: .15rem; max-height: 9.5rem; overflow: hidden; }
+#chat-log > :first-child { margin-top: auto; }
+#chat-log .old { display: none; }
+#chat-log .note { font-style: italic; }
+#chat-input { display: none; width: 100%; margin-top: .35rem; border: 2px solid var(--ink); background: #fff; padding: .35rem .5rem; pointer-events: auto; user-select: text; }
+#chat-hint { color: var(--muted); font-size: .8rem; }
+#chat[data-open] { background: #fffffff0; }
+#chat[data-open] #chat-log { overflow-y: auto; pointer-events: auto; }
+#chat[data-open] #chat-log .old, #chat[data-open] #chat-input { display: block; }
+#chat[data-open] #chat-hint { display: none; }
+#feed { display: grid; gap: .3rem; }
 #feed p { margin: 0; }
 #prompt { position: absolute; left: 0; right: 0; bottom: 2.1rem; margin: 0; text-align: center; font-size: 1.15rem; font-weight: 700; }
 #keys { white-space: pre-wrap; position: absolute; left: 0; right: 0; bottom: .4rem; margin: 0; text-align: center; font-size: .85rem; }
@@ -207,7 +222,14 @@ dialog::backdrop { background: #11121499; }
       <span class="side red"><b></b><small></small></span>
     </div>
     <div id="banner" role="status"><b></b><span></span></div>
-    <div id="feed"></div>
+    <div id="corner">
+      <section id="chat" aria-label="Chat">
+        <div id="chat-log" role="log"></div>
+        <input id="chat-input" aria-label="Message to everyone" placeholder="Say something to everyone" autocomplete="off" spellcheck="false">
+        <p id="chat-hint">T to chat</p>
+      </section>
+      <div id="feed"></div>
+    </div>
     <p id="prompt"></p>
     <p id="keys"></p>
   </div>
@@ -236,6 +258,75 @@ dialog::backdrop { background: #11121499; }
   <div id="notice" role="alert"></div>
   <script type="module">
 import { Peer } from 'peerjs';
+
+// ---- js/rules/chat.js ----
+const $rules_chat = (() => {
+// The chat. Whatever starts with / is a command, which only the one who typed it gets an answer to.
+const LONGEST = 120;
+const MANY = 5, WITHIN = 5; // messages, seconds
+
+const COMMANDS = {
+  admingun: (room, p) => {
+    p.armed = !p.armed;
+    return p.armed ? 'You have a rocket launcher! Space shoots. Type /admingun again to put it away.' : 'You put the rocket launcher away.';
+  },
+};
+
+function say(room, p, text) {
+  const words = typeof text === 'string' ? text.replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, LONGEST) : '';
+  if (!words) return;
+  const answer = (note) => p.send({ t: 'chat', text: note });
+  if (words[0] === '/') {
+    const name = words.slice(1).split(' ')[0].toLowerCase();
+    answer(Object.hasOwn(COMMANDS, name) ? COMMANDS[name](room, p) : `There is no command /${name}`);
+    return;
+  }
+  p.said = (p.said ?? []).filter((t) => t > room.clock - WITHIN);
+  if (p.said.length >= MANY) { answer('Not so fast! Wait a moment.'); return; }
+  p.said.push(room.clock);
+  room.send({ t: 'chat', id: p.id, name: p.name, text: words });
+}
+return { LONGEST, say };
+})();
+
+// ---- js/chat.js ----
+const $chat = (() => {
+// The chat box at the top left: T opens it, Enter sends, Escape closes it.
+const { LONGEST } = $rules_chat;
+
+const $ = (id) => document.getElementById(id);
+const KEEP = 40, SHOWN = 12000; // lines; milliseconds a line stays when the box is closed
+
+/** send(text), opened() before typing starts. */
+function createChat({ send, opened }) {
+  const box = $('chat'), log = $('chat-log'), input = $('chat-input');
+  input.maxLength = LONGEST;
+  const chat = {
+    get open() { return 'open' in box.dataset; },
+    show() { opened(); box.dataset.open = ''; input.focus(); log.scrollTop = log.scrollHeight; },
+    /** What was typed stays, for when it opens again. */
+    close() { if (!chat.open) return; delete box.dataset.open; input.blur(); log.scrollTop = log.scrollHeight; },
+    /** name: null for a note that only you get. */
+    add(name, text, color) {
+      const p = document.createElement('p');
+      if (name === null) p.className = 'note'; else { const b = document.createElement('b'); b.textContent = `${name}: `; b.style.color = color; p.append(b); }
+      p.append(text); log.append(p);
+      while (log.children.length > KEEP) log.firstChild.remove();
+      setTimeout(() => p.classList.add('old'), SHOWN);
+      log.scrollTop = log.scrollHeight;
+    },
+    clear() { chat.close(); log.replaceChildren(); input.value = ''; },
+  };
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation(); // the game does not hear any of this
+    if (e.isComposing) return;
+    if (e.key === 'Escape') { e.preventDefault(); chat.close(); } else if (e.key === 'Enter') { e.preventDefault(); const text = input.value.trim(); input.value = ''; chat.close(); if (text) send(text); }
+  });
+  input.addEventListener('blur', () => chat.close());
+  return chat;
+}
+return { createChat };
+})();
 
 // ---- js/colors.js ----
 const $colors = (() => {
@@ -266,7 +357,7 @@ const ACTIONS = { // seconds, then what it does to the pose at t from 0 to 1
 };
 
 class Figure {
-  constructor(seed = 0) { this.now = Object.fromEntries(NAMES.map((n) => [n, 0])); this.phase = seed * 1.7; this.clock = seed; this.squash = 0; this.action = null; this.face = 1; this.turn = 1; this.charge = 0; this.holding = false; }
+  constructor(seed = 0) { this.now = Object.fromEntries(NAMES.map((n) => [n, 0])); this.phase = seed * 1.7; this.clock = seed; this.squash = 0; this.action = null; this.face = 1; this.turn = 1; this.charge = 0; this.holding = false; this.gun = null; /* or the angle the rocket launcher points at */ }
   play(name) { if (ACTIONS[name]) this.action = { t: 0, name }; }
 
   /** b: { x, y, vx, vy, ground, slide, wall, face } */
@@ -292,6 +383,7 @@ class Figure {
       p.nod = -p.lean * 0.5;
     }
     if (this.holding) { p.armA = this.charge > 0 ? mix(0.9, -1.9, min(1, this.charge * 1.6)) : 0.75; p.elbowA = this.charge > 0 ? 0.9 : 1.1; if (this.charge > 0) { p.armB = 1.4; p.lean -= 0.22 * this.charge; } }
+    if (this.gun !== null && !b.down && !b.grip) Object.assign(p, { armA: 0.95 + this.gun, elbowA: 1.15, armB: 1.3 + this.gun, elbowB: 0.35 });
     if (this.action) { const [long, move] = ACTIONS[this.action.name]; this.action.t += dt / long; if (this.action.t >= 1) this.action = null; else move(p, this.action.t); }
     const k = 1 - exp(-26 * dt);
     for (const n of NAMES) this.now[n] += (p[n] - this.now[n]) * k;
@@ -340,6 +432,12 @@ class Figure {
     shape([[0.02, 0.05], [0.06, 0.02], [0.15, 0.09], [0.16, 0.24], [0.08, 0.35], [0.03, 0.2]], light);
     g.restore();
     leg(p.legA, p.kneeA, light, base);
+    if (this.gun !== null && !b.down && !b.grip) { // on the shoulder
+      g.save(); g.translate(shoulder[0], shoulder[1] + 0.13); g.rotate(this.gun);
+      shape([[-0.55, -0.12], [-0.4, -0.075], [0.62, -0.075], [0.62, 0.075], [-0.4, 0.075], [-0.55, 0.12]], '#2f3a2c'); shape([[-0.4, 0.02], [0.62, 0.02], [0.62, 0.075], [-0.4, 0.075]], '#5a6b52');
+      shape([[0.62, -0.11], [0.74, -0.09], [0.95, 0], [0.74, 0.09], [0.62, 0.11]], '#f5261b'); shape([[0.1, 0.075], [0.3, 0.075], [0.28, 0.17], [0.14, 0.17]], '#111214');
+      g.restore();
+    }
     const [ax, ay] = arm(p.armA, p.elbowA, light, base);
     this.at = [ax * this.turn, ay * (1 - this.squash)];
     this.head = top[1] + 0.45;
@@ -370,10 +468,10 @@ class Shoving {
       if (duel && Number.isInteger(n) && (p === duel.a || p === duel.b)) { const i = p === duel.a ? 0 : 1, most = Math.ceil(Math.min(DUEL, duel.time) * FASTEST) + 2; if (n > duel.n[i] && n <= most) { duel.n[i] = n; duel.last[i] = duel.time; } }
       return;
     }
-    if (duel || room.resultLeft !== null || now < (p.shoveReady ?? 0) || now < (p.downUntil ?? 0)) return;
+    if (duel || room.resultLeft !== null || now < (p.shoveReady ?? 0) || now < (p.downUntil ?? 0) || p.dead) return;
     p.shoveReady = now + AGAIN;
     room.event('shove', { id: p.id });
-    const near = room.mode.rivals(p).filter((q) => nextTo(p, q, SLACK) && now >= (q.steadyUntil ?? 0) && now >= (q.downUntil ?? 0));
+    const near = room.mode.rivals(p).filter((q) => nextTo(p, q, SLACK) && !q.dead && now >= (q.steadyUntil ?? 0) && now >= (q.downUntil ?? 0));
     const back = this.coming.find((s) => s.to === p && near.includes(s.by));
     if (back) { this.start(back.by, p); return; }
     const to = near.sort((q, r) => Math.abs(q.x - p.x) - Math.abs(r.x - p.x))[0];
@@ -392,7 +490,7 @@ class Shoving {
     const now = room.time, due = this.coming.filter((s) => s.at <= now);
     if (due.length) this.coming = this.coming.filter((s) => s.at > now);
     for (const { by, to } of due) {
-      if (!room.players.has(by.id) || !room.players.has(to.id) || !room.mode.rivals(by).includes(to) || !nextTo(by, to, SLACK * 2)) continue;
+      if (!room.players.has(by.id) || !room.players.has(to.id) || by.dead || to.dead || !room.mode.rivals(by).includes(to) || !nextTo(by, to, SLACK * 2)) continue;
       to.steadyUntil = now + 0.8;
       room.push(to, (Math.sign(to.x - by.x) || by.face) * 12, 4.5, 0.28);
       room.event('shoved', { by: by.id, id: to.id });
@@ -657,12 +755,13 @@ function createMe(held) {
   const me = {
     body: newBody(), draw: null, map: null, team: null, warp: 0,
     ctl: { move: true, jump: true, slide: true, wall: true, speed: 1 },
+    armed: false,    // has the rocket launcher: Space shoots, so it does not jump either
     ballKey: false,  // Space does something else, so it does not jump
     flipped: false,  // the screen is mirrored, so left is right
     aiming: false,   // up and down aim, so they do not jump or drop
     onDid: () => {},
     get flags() { return flagsOf(me.body); },
-    down: (name) => KEYS[name].some((c) => held.has(c) && !(me.ballKey && c === 'Space')),
+    down: (name) => KEYS[name].some((c) => held.has(c) && !((me.ballKey || me.armed) && c === 'Space')),
     warpTo(m) { me.warp = m.w; me.body = Object.assign(newBody(m.x, m.y), { face: m.f, ground: true }); last = null; },
     push(m) { [me.body.vx, me.body.vy] = m.v; me.body.lock = m.lock; me.body.down = m.down ?? 0; me.body.slide = false; },
     update(dt) {
@@ -832,6 +931,11 @@ class GameMode {
   onAction(player, kind, data) {}
   /** Who this player can shove right now. */
   rivals(player) { return []; }
+  /** In the game right now, so with a rocket launcher they can shoot and be blown up. */
+  live(player) { return true; }
+  /** Blown up by a rocket. Out where that exists, otherwise away for a moment and then respawn(). */
+  blown(player, by) { this.room.rockets.kill(player); }
+  respawn(player) {}
   /** Someone joined, maybe in the middle of a match. They start as a watcher. */
   onJoin(player) { this.toGallery(player); }
   /** The place above the ceiling where people watch from. */
@@ -902,6 +1006,9 @@ class Dodgeball extends GameMode {
   ballOf(p) { return this.balls.find((b) => b.holder === p); }
   hand(p) { return { x: p.x + p.face * 0.5, y: p.y + (p.slide ? 0.55 : 1.25) }; }
   loose(b) { b.holder = b.team = b.thrower = b.victim = null; b.held = 0; }
+
+  live(p) { return this.phase !== 'count' && Boolean(p.data.in); }
+  blown(p, by) { this.putOut(p, by, 'boom'); }
 
   // ---- The one button ----
   onAction(p, kind, data) {
@@ -1198,6 +1305,7 @@ class Honeycomb extends GameMode {
   buildMap() {
     const map = hall(HALF, 12.6);
     map.solids[0].kind = 'hidden'; // the ground is under the lava
+    map.lava = LAVA;               // swallows what falls in
     map.comb = map.solids.length;  // the number of the first block
     for (let i = 0; i < BLOCKS; i++) map.solids.push(block(-HALF + i * WIDE, TOP - TALL, WIDE, TALL, { kind: 'hidden' })); // the mode draws them
     return map;
@@ -1206,6 +1314,9 @@ class Honeycomb extends GameMode {
   get alive() { return this.players.filter((p) => p.data.in); }
 
   rivals(p) { return p.data.in ? this.alive.filter((q) => q !== p) : []; }
+
+  live(p) { return Boolean(p.data.in); }
+  blown(p) { this.leave(p); }
 
   start() {
     this.round = 0;
@@ -1244,8 +1355,11 @@ class Honeycomb extends GameMode {
     }
   }
   fall(p) {
-    p.data.in = false;
     this.room.event('fell', { id: p.id, x: Math.round(p.x * 10) / 10 });
+    this.leave(p);
+  }
+  leave(p) {
+    p.data.in = false;
     this.room.control(p);
     this.toGallery(p);
   }
@@ -1650,6 +1764,8 @@ class Soccer extends GameMode {
     this.kickoff();
   }
   rivals(p) { return this.phase === 'play' && p.team ? this.players.filter((q) => q.team && q.team !== p.team) : []; }
+  live(p) { return Boolean(p.team); }
+  respawn(p) { this.room.teleport(p, (p.team === 'blue' ? -1 : 1) * this.half * 0.7, 0, p.team === 'blue' ? 1 : -1); }
   kickoff() {
     this.phase = 'kickoff'; this.wait = COUNTDOWN; this.last = null; this.quiet = 0;
     this.ball = { x: 0, y: 5, vx: 0, vy: 0, r: RADIUS, heat: 0 };
@@ -1700,7 +1816,7 @@ class Soccer extends GameMode {
   /** People's own screens notice their hits; this is for those who have none. */
   botsMeet() {
     for (const p of this.players) {
-      if (!p.bot || !p.team || (this.next.get(p.id) ?? 0) > this.room.time) continue;
+      if (!p.bot || p.dead || !p.team || (this.next.get(p.id) ?? 0) > this.room.time) continue;
       const power = this.meet(this.ball, p);
       if (power) this.touched(p, power);
     }
@@ -1718,7 +1834,7 @@ class Soccer extends GameMode {
   onJoin(p) {
     const blue = this.team('blue').length, red = this.team('red').length;
     p.team = blue < red ? 'blue' : red < blue ? 'red' : pick(['blue', 'red']);
-    this.room.teleport(p, (p.team === 'blue' ? -1 : 1) * this.half * 0.7, 0, p.team === 'blue' ? 1 : -1);
+    this.respawn(p);
     if (this.phase === 'kickoff') this.room.control(p, STILL);
   }
   onLeave() {
@@ -1768,6 +1884,7 @@ class Volleyball extends Soccer {
     for (const team of ['blue', 'red']) this.team(team).forEach((p, i, all) => this.place(p, (i + 0.5) / all.length));
     this.serve(Math.random() < 0.5 ? 'blue' : 'red');
   }
+  respawn(p) { this.place(p, 0.5); }
   place(p, part) { this.room.teleport(p, -wayOf(p.team) * (2 + (this.half - 3.5) * part), 0, wayOf(p.team)); }
   /** The ball waits above one side, then drops. */
   serve(team) {
@@ -1869,7 +1986,7 @@ function createMode(ctx) {
       if (state.p === 'kickoff') { seen.settle(dt); return; }
       seen.step(dt, ctx.map, FLIGHT);
       seen.ball.heat = Math.max(0, seen.ball.heat - dt * (volley ? LATER : SOON));
-      if (ctx.over || !me.team || now() < next || (volley && state.p !== 'play')) return;
+      if (ctx.over || !me.team || ctx.self?.dead || now() < next || (volley && state.p !== 'play')) return;
       // Did I touch it?
       const b = seen.ball, shown = { ...b, x: seen.x, y: seen.y }, power = meet(shown, me.body);
       if (!power) return;
@@ -2096,6 +2213,7 @@ class Lobby extends GameMode {
   }
   start() { this.players.forEach((p) => this.onJoin(p)); }
   rivals(player) { return this.players.filter((p) => p !== player); }
+  respawn(player) { this.onJoin(player); }
   onJoin(player) { this.room.teleport(player, uniform(-4, 4), 0); }
 }
 return { Lobby };
@@ -2225,6 +2343,8 @@ class PropHunt extends GameMode {
     this.settle();
   }
 
+  live(player) { return this.phase === 'seek' && Boolean(player.team) && !player.data.out; }
+  blown(player) { this.leaveArena(player); this.settle(); }
   leaveArena(player) {
     player.data.out = true;
     this.room.control(player);
@@ -2255,6 +2375,83 @@ class PropHunt extends GameMode {
   }
 }
 return { LOOK, HIDE, SEEK, LIVES, seekersFor, PropHunt };
+})();
+
+// ---- js/rules/rockets.js ----
+const $rules_rockets = (() => {
+// The rocket launcher from the chat (/admingun), the same in every mode: whoever is near where a rocket lands is blown to bits.
+const { toBody } = $rules_ball;
+const { number } = $rules_mode;
+
+const SPEED = 26, RELOAD = 0.8;       // metres a second; seconds between two shots
+const BLAST = 2.4;                    // metres from the bang to a body
+const DEAD = 2;                       // seconds, in the modes where people come back
+const LIFE = 4, STEEP = 1.1;                 // seconds a rocket flies; how far up or down it can be aimed
+const round = (v) => Math.round(v * 100) / 100;
+
+const inside = (map, x, y) => map.solids.find((s) => !s.gone && !s.only && x > s.x && x < s.x + s.w && y > s.y && y < s.y + s.h);
+/** Where a rocket starts: the shoulder. */
+const muzzle = (p) => ({ x: p.x, y: p.y + (p.slide ? 0.6 : 1.4) });
+/** Aims by itself at the nearest of `targets` in front that can be hit from here. Returns the angle, 0 is straight ahead. */
+function aimAt(p, targets, map) {
+  const from = muzzle(p);
+  let best = 0, nearest = Infinity;
+  for (const q of targets) {
+    const dx = (q.x - from.x) * p.face, dy = q.y + (q.slide ? 0.4 : 0.9) - from.y, far = Math.hypot(dx, dy), a = Math.atan2(dy, dx);
+    if (dx < 0.3 || Math.abs(a) > STEEP || far >= nearest) continue;
+    let free = true;
+    for (let d = 0.3; d < far && free; d += 0.25) free = !inside(map, from.x + (dx * p.face * d) / far, from.y + (dy * d) / far);
+    if (free) { best = a; nearest = far; }
+  }
+  return best;
+}
+
+class Rockets {
+  constructor(room) { this.room = room; this.list = []; this.next = 1; }
+
+  can(p) { return p.armed && !p.dead && this.room.resultLeft === null && this.room.mode.live(p); }
+  fire(p, m) {
+    const { room } = this, a = number(m.a, -STEEP, STEEP), f = number(m.f, -1, 1) < 0 ? -1 : 1;
+    if (!this.can(p) || room.shoving.duel || room.time < (p.reloaded ?? 0)) return;
+    p.reloaded = room.time + RELOAD;
+    this.list.push({ id: this.next++, by: p, ...muzzle(p), vx: Math.cos(a) * SPEED * f, vy: Math.sin(a) * SPEED, age: 0 });
+    room.event('rocket', { id: p.id });
+  }
+
+  tick(dt) {
+    const { room } = this;
+    for (const p of room.players.values()) if (p.dead && room.time >= p.dead) { this.revive(p); room.mode.respawn(p); }
+    for (const r of [...this.list]) {
+      for (let i = 0; i < 2 && this.list.includes(r); i++) {
+        r.x += (r.vx * dt) / 2; r.y += (r.vy * dt) / 2;
+        const { x0, x1 } = room.map, out = r.x < x0 || r.x > x1 || r.y < 0 || (r.age += dt / 2) > LIFE;
+        if (out || inside(room.map, r.x, r.y) || this.near(r, 0.6).length) this.bang(r);
+      }
+      if (room.resultLeft !== null) return; // that decided the match
+    }
+  }
+  /** Who can be hurt there. Never whoever shot it. */
+  near(r, far) { return this.room.mode.players.filter((p) => p !== r.by && !p.dead && this.room.mode.live(p) && toBody(r, p).far < far); }
+  bang(r) {
+    const { room } = this, hit = this.near(r, BLAST), { by } = r, { mode } = room;
+    this.list = this.list.filter((o) => o !== r);
+    room.event('boom', { r: r.id, x: round(r.x), y: round(r.y), by: by.id, hit: hit.map((p) => [p.id, round(p.x), round(p.y)]) });
+    // Your own rocket only throws you
+    if (this.can(by) && by.ctl.move !== false && room.players.has(by.id) && toBody(r, by).far < BLAST) room.push(by, (Math.sign(by.x - r.x) || 1) * 9, 13, 0.12);
+    for (const p of hit) { if (room.mode !== mode || room.resultLeft !== null) return; mode.blown(p, by); }
+  }
+
+  /** Gone for a moment. The room keeps dead people still, whatever the mode says. */
+  kill(p) { const { ctl } = p; p.dead = this.room.time + DEAD; this.room.control(p, ctl); }
+  revive(p) { p.dead = 0; this.room.control(p, p.after); }
+  clear() { this.list = []; for (const p of this.room.players.values()) if (p.dead) this.revive(p); }
+  /** For everyone's screen; empty parts are left out. */
+  state() {
+    const some = (list) => (list.length ? list : undefined), people = [...this.room.players.values()];
+    return { guns: some(people.filter((p) => this.can(p)).map((p) => p.id)), dead: some(people.filter((p) => p.dead).map((p) => p.id)), rockets: some(this.list.map((r) => [r.id, r.x, r.y, r.vx, r.vy].map(round))) };
+  }
+}
+return { SPEED, RELOAD, BLAST, DEAD, muzzle, aimAt, Rockets };
 })();
 
 // ---- js/rules/tag.js ----
@@ -2304,6 +2501,9 @@ class Tag extends GameMode {
 
   // ---- People ----
   rivals(player) { return this.phase === 'play' && this.pair.includes(player) ? this.pair.filter((p) => p !== player) : []; }
+  live(player) { return this.phase === 'play' && this.pair.includes(player); }
+  /** Back where rounds start, unless the round is over by now. */
+  respawn(player) { if (this.live(player)) { const x = player === this.runner ? 14 : -14; this.room.teleport(player, x, 0, -Math.sign(x)); } }
   here(player) { return this.room.players.has(player.id); }
 
   start() {
@@ -2431,7 +2631,7 @@ class Tag extends GameMode {
     const now = this.room.time;
     this.room.control(this.tagger, { speed: now < this.slowUntil ? SLOW : 1 });
     this.room.control(this.runner);
-    if (now < this.safeUntil || this.left <= 0) return;
+    if (now < this.safeUntil || this.left <= 0 || this.tagger.dead || this.runner.dead) return;
     const a = this.tagger, b = this.runner, tall = (p) => (p.slide ? MOVE.low : MOVE.height);
     if (Math.abs(a.x - b.x) > TOUCH || a.y > b.y + tall(b) + 0.25 || b.y > a.y + tall(a) + 0.25) return;
     const old = this.tagger;
@@ -2488,10 +2688,12 @@ return { COUNTDOWN, ROUND, PAUSE, SAFE, Tag };
 const $rules_room = (() => {
 // A server that people join: its players, its lobby and the match being played. Runs in the host's browser.
 const { number } = $rules_mode;
+const { say } = $rules_chat;
 const { Dodgeball } = $rules_dodgeball;
 const { Honeycomb } = $rules_honeycomb;
 const { Lobby } = $rules_lobby;
 const { PropHunt } = $rules_prophunt;
+const { Rockets } = $rules_rockets;
 const { Shoving } = $rules_shove;
 const { Soccer } = $rules_soccer;
 const { Tag } = $rules_tag;
@@ -2515,6 +2717,8 @@ class Player {
     this.x = this.y = 0;    // the feet
     this.vx = this.vy = 0;
     this.flags = 17;        // see body.js
+    this.armed = false;     // has the rocket launcher
+    this.dead = 0;          // blown up until this time
     this.color = null;      // overrides the team colour, '#rrggbb'
     this.ctl = {};
     this.warp = 0;          // counts teleports, so older positions are ignored
@@ -2540,6 +2744,7 @@ class Room {
     this.time = 0;          // of the rules: stands still during a grapple
     this.clock = 0;         // never stands still, for the screens
     this.shoving = new Shoving(this);
+    this.rockets = new Rockets(this);
     this.nextId = 1;
     this.ticks = 0;
     this.behind = 0;
@@ -2583,8 +2788,10 @@ class Room {
         Object.assign(player, { x, y, vx, vy, flags: m.f & 255 });
       } else if (m.t === 'act') {
         if (m.k === 'shove' || m.k === 'mash') this.shoving.act(player, m.k, m.n);
-        else if (this.resultLeft === null) this.mode.onAction(player, String(m.k), m);
-      } else if (player.id !== this.host) {
+        else if (m.k === 'fire') this.rockets.fire(player, m);
+        else if (this.resultLeft === null && !player.dead) this.mode.onAction(player, String(m.k), m);
+      } else if (m.t === 'chat') say(this, player, m.text);
+      else if (player.id !== this.host) {
         // the rest is for the host
       } else if (m.t === 'mode' && Object.hasOwn(MODES, m.mode)) {
         this.chosen = m.mode;
@@ -2605,6 +2812,7 @@ class Room {
   begin(key) {
     this.resultLeft = null;
     this.shoving.reset();
+    this.rockets.clear();
     for (const player of this.players.values()) {
       Object.assign(player, { team: null, color: null, data: {}, vx: 0, vy: 0 });
       this.control(player);
@@ -2619,6 +2827,7 @@ class Room {
   finish(result) {
     if (this.resultLeft !== null) return;
     this.shoving.stop();
+    this.rockets.clear();
     this.resultLeft = RESULT_TIME;
     this.send({ t: 'over', ...result });
   }
@@ -2638,14 +2847,14 @@ class Room {
     if (!this.players.size) return;
     this.clock += dt;
     this.ticks++;
-    if (this.resultLeft === null) { this.guard(() => { if (!this.shoving.tick(dt)) { this.time += dt; this.mode.tick(dt); } }); }
+    if (this.resultLeft === null) { this.guard(() => { if (this.shoving.tick(dt)) return; this.time += dt; this.rockets.tick(dt); if (this.resultLeft === null) this.mode.tick(dt); }); }
     else { this.time += dt; if ((this.resultLeft -= dt) <= 0) this.begin('lobby'); }
     if (this.ticks % 2 === 0) this.sendState();
   }
   sendState() {
     const everyone = {};
     for (const p of this.players.values()) everyone[p.id] = [p.x, p.y, p.vx, p.vy].map(round).concat(p.flags);
-    const shared = JSON.stringify({ t: 'state', time: round(this.clock), players: everyone, mode: this.mode.state(), duel: this.shoving.duel?.n });
+    const shared = JSON.stringify({ t: 'state', time: round(this.clock), players: everyone, mode: this.mode.state(), duel: this.shoving.duel?.n, ...this.rockets.state() });
     for (const p of this.players.values()) {
       const extra = this.mode.stateFor(p);
       p.send(extra ? `${shared.slice(0, -1)},"mine":${JSON.stringify(extra)}}` : shared, true);
@@ -2670,7 +2879,8 @@ class Room {
   }
   /** What the player may do. Only sent when it changes, so it is fine to call every tick. */
   control(player, { move = true, jump = true, slide = true, wall = true, speed = 1 } = {}) {
-    const wanted = { move, jump, slide, wall, speed };
+    let wanted = { move, jump, slide, wall, speed };
+    if (player.dead) { player.after = wanted; wanted = { move: false, jump: false, slide: false, wall: false, speed: 1 }; } // blown up: this comes later
     if (Object.keys(wanted).every((k) => wanted[k] === player.ctl[k])) return;
     player.ctl = wanted;
     player.send({ t: 'ctl', ...wanted });
@@ -2935,7 +3145,7 @@ const $net = (() => {
 const { Bot } = $rules_bots;
 const { cleanName, MODES, Player, Room } = $rules_room;
 
-const PREFIX = 'molk2g-'; // changes when old copies could not play along
+const PREFIX = 'molk2h-'; // changes when old copies could not play along
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const OPTIONS = { reliable: true, serialization: 'raw' };
 const BACKLOG = 64 * 1024, BIGGEST = 16 * 1024, SILENT = 9000;
@@ -3267,6 +3477,9 @@ function createSound() {
     post: () => { tone(1100, 1050, 0.6, 0.3, 'triangle'); tone(1730, 1700, 0.4, 0.15); },
     tag: () => { hiss(2200, 0.06, 0.6); tone(700, 1100, 0.14, 0.35, 'square'); },
     boom: () => { tone(150, 32, 0.6, 0.9); hiss(420, 0.6, 0.9, 0.4); hiss(2600, 0.18, 0.5, 0.6); },
+    rocket: () => { hiss(700, 0.5, 0.7, 0.5); hiss(2400, 0.25, 0.4, 0.7); tone(190, 60, 0.25, 0.6); },
+    splat: () => { hiss(380, 0.3, 0.9, 0.8, 0.03); hiss(900, 0.14, 0.6, 1.5, 0.1); tone(130, 45, 0.25, 0.5, 'triangle', 0.02); for (let i = 0; i < 5; i++) hiss(500 + Math.random() * 700, 0.06, 0.35, 3, 0.25 + Math.random() * 0.5); },
+    chat: () => tone(720, 880, 0.07, 0.15, 'triangle'),
     wrong: () => { tone(220, 105, 0.32, 0.45, 'sawtooth'); tone(160, 70, 0.4, 0.4, 'square', 0.12); },
     shove: () => { hiss(800, 0.14, 0.5, 0.7); tone(210, 90, 0.14, 0.4); }, grapple: () => { tone(120, 48, 0.3, 0.8); hiss(1500, 0.12, 0.5); tone(330, 660, 0.2, 0.2, 'square', 0.06); }, mash: () => tone(300, 420, 0.05, 0.25, 'triangle'),
     whistle: () => { tone(2300, 2350, 0.35, 0.18, 'square'); tone(2420, 2380, 0.35, 0.12, 'square'); },
@@ -3297,10 +3510,110 @@ function createSound() {
 return { createSound };
 })();
 
+// ---- js/gore.js ----
+const $gore = (() => {
+// What is left of people who were blown up: pieces that bounce around, and blood that sticks to what it hits.
+const { INK } = $colors;
+
+const BLOOD = ['#8f0a06', '#b30f08', '#6d0503'], MEAT = '#d8564c', BONE = '#fff4e6';
+const DROPS = 420, STAINS = 520, PIECES = 90, DRY = 14, LIE = 9; // most at once; seconds stains and pieces stay
+// Every piece of a body, around its own middle, in metres: the shape, how high it sat, and where it was torn off
+const BODY = [
+  { at: 1.6, shape: [[-0.15, -0.13], [0.06, -0.17], [0.16, -0.08], [0.16, 0.07], [0.08, 0.18], [-0.07, 0.18], [-0.15, 0.07]], torn: [[-0.03, -0.17, 0.09]] },
+  { at: 1.2, shape: [[-0.17, -0.12], [0.15, -0.16], [0.2, 0.05], [0.08, 0.19], [-0.09, 0.19], [-0.19, 0.03]], torn: [[0, 0.18, 0.1], [0, -0.15, 0.14]] },
+  { at: 0.95, shape: [[-0.13, -0.13], [0.13, -0.13], [0.12, 0.12], [-0.11, 0.14]], torn: [[0, 0.13, 0.12]] },
+  ...[1.25, 1.15].map((at) => ({ at, shape: [[-0.3, -0.055], [0.28, -0.035], [0.28, 0.035], [-0.3, 0.06]], torn: [[-0.3, 0, 0.08]] })),
+  ...[0.6, 0.5].map((at) => ({ at, shape: [[-0.4, -0.09], [0.36, -0.05], [0.42, -0.05], [0.42, 0.14], [0.34, 0.14], [0.34, 0.05], [-0.4, 0.1]], torn: [[-0.4, 0, 0.11]] })),
+];
+const some = (list) => list[Math.floor(Math.random() * list.length)], spread = (k) => (Math.random() - 0.5) * 2 * k;
+
+function createGore(stage) {
+  let drops = [], stains = [], pieces = [];
+  const inside = (map, x, y) => map.solids.find((s) => !s.gone && !s.only && x > s.x && x < s.x + s.w && y > s.y && y < s.y + s.h);
+  const drop = (x, y, vx, vy, size) => { if (drops.length < DROPS) drops.push({ x, y, vx, vy, size, color: some(BLOOD), age: 0 }); };
+  function stain(d, s) {
+    // The side it came in through
+    const [, side, x, y] = [[d.y - s.y, 'below', d.x, s.y], [s.y + s.h - d.y, 'top', d.x, s.y + s.h], [d.x - s.x, 'side', s.x, d.y], [s.x + s.w - d.x, 'side', s.x + s.w, d.y]].reduce((a, b) => (b[0] < a[0] ? b : a));
+    stains.push({ x, y, side, on: s, size: d.size * (1.3 + Math.random()), run: side === 'top' ? 0.06 : 0.2 + Math.random() * 0.9, color: d.color, age: 0 });
+    if (stains.length > STAINS) stains.shift();
+  }
+
+  return {
+    clear() { drops = []; stains = []; pieces = []; },
+    /** Somebody standing at x, y is torn apart by a bang at bx, by. */
+    burst(x, y, shades, bx, by) {
+      const dx = x - bx, dy = y + 0.9 - by, far = Math.hypot(dx, dy) || 1, fx = (dx / far) * 9, fy = (dy / far) * 6 + 5;
+      BODY.forEach((part, i) => pieces.push({ ...part, x: x + spread(0.15), y: y + part.at, vx: fx + spread(8), vy: fy + Math.random() * 9, turn: Math.random() * 6, spin: spread(16), color: i % 2 ? shades.base : shades.light, age: 0, bleed: 0 }));
+      for (let i = 0; i < 9; i++) { const r = 0.07 + Math.random() * 0.08; pieces.push({ x, y: y + 0.6 + Math.random(), vx: fx + spread(11), vy: fy + Math.random() * 10, turn: 0, spin: spread(20), color: i % 3 ? MEAT : BONE, shape: i % 3 ? [[-r, -r * 0.7], [r, -r], [r * 0.8, r], [-r * 0.6, r * 0.8]] : [[-0.16, -0.03], [0.16, -0.03], [0.16, 0.03], [-0.16, 0.03]], torn: [], age: 0, bleed: 0 }); }
+      pieces = pieces.slice(-PIECES);
+      for (let i = 0; i < 130; i++) { const a = Math.random() * 6.3, v = 3 + Math.random() * 15; drop(x + spread(0.25), y + 0.3 + Math.random() * 1.3, fx * 0.6 + Math.cos(a) * v, fy * 0.6 + Math.sin(a) * v, 0.05 + Math.random() ** 2 * 0.16); }
+    },
+    step(dt, map) {
+      drops = drops.filter((d) => {
+        d.vy -= 28 * dt; d.x += d.vx * dt; d.y += d.vy * dt;
+        if ((d.age += dt) > 4 || d.y < map.lava) return false;
+        const s = inside(map, d.x, d.y);
+        if (s) stain(d, s);
+        return !s;
+      });
+      stains = stains.filter((s) => (s.age += dt) < DRY && !s.on.gone);
+      pieces = pieces.filter((p) => {
+        if ((p.age += dt) > LIE || p.y < map.lava) return false;
+        const long = Math.min(dt, 0.033);
+        p.vy -= 28 * long;
+        const x = p.x + p.vx * long; if (inside(map, x, p.y)) { p.vx *= -0.4; p.spin *= -0.6; } else p.x = x;
+        const y = p.y + p.vy * long, hit = inside(map, p.x, y - 0.08);
+        if (hit) { if (Math.abs(p.vy) > 5) stain({ x: p.x, y: y - 0.08, size: 0.13, color: some(BLOOD) }, hit); p.vy *= -0.32; p.vx *= p.vy > 1 ? 0.7 : 0.8; p.spin *= 0.6; if (Math.abs(p.vy) < 1) p.spin = 0; } else p.y = y;
+        p.turn += p.spin * long;
+        if (Math.hypot(p.vx, p.vy) > 5 && (p.bleed += dt) > 0.03) { p.bleed = 0; drop(p.x, p.y, p.vx * 0.4 + spread(1), p.vy * 0.4, 0.04 + Math.random() * 0.06); }
+        return true;
+      });
+    },
+    /** Behind the people. */
+    stains() {
+      const { g, X, Y, scale } = stage;
+      for (const s of stains) {
+        const w = s.size * scale, x = X(s.x), y = Y(s.y), run = s.run * scale * Math.min(1, s.age * 0.8);
+        g.globalAlpha = Math.min(1, (DRY - s.age) / 3); g.fillStyle = s.color; g.beginPath();
+        if (s.side === 'top') g.ellipse(x, y + w * 0.12, w * 1.5, w * 0.36, 0, 0, 7); else g.ellipse(x, y, w * 0.6, w * 0.8, 0, 0, 7);
+        g.fill(); g.fillRect(x - w * 0.16, y, w * 0.32, run + w * 0.4);
+      }
+      g.globalAlpha = 1;
+    },
+    /** In front of them. */
+    draw() {
+      const { g, X, Y, scale } = stage;
+      const flat = (points, fill) => { g.fillStyle = fill; g.beginPath(); for (const [x, y] of points) g.lineTo(x, y); g.closePath(); g.fill(); };
+      for (const p of pieces) {
+        g.save(); g.globalAlpha = Math.min(1, LIE - p.age); g.translate(X(p.x), Y(p.y)); g.scale(scale, -scale); g.rotate(p.turn);
+        flat(p.shape, p.color);
+        for (const [x, y, r] of p.torn) { flat([[x - r, y], [x, y + r * 0.8], [x + r, y], [x, y - r * 0.8]], BLOOD[1]); flat([[x - r * 0.35, y - r * 0.3], [x + r * 0.35, y - r * 0.3], [x + r * 0.35, y + r * 0.3], [x - r * 0.35, y + r * 0.3]], BONE); }
+        g.restore();
+      }
+      for (const d of drops) { // stretched along the way they fly
+        const a = Math.atan2(-d.vy, d.vx), r = d.size * scale, long = r * (1 + Math.min(2.5, Math.hypot(d.vx, d.vy) * 0.12));
+        g.fillStyle = d.color; g.beginPath(); g.ellipse(X(d.x), Y(d.y), long, r * 0.8, a, 0, 7); g.fill();
+      }
+    },
+    rocket(x, y, vx, vy, time) {
+      const { g, X, Y, scale } = stage, flame = 0.5 + 0.25 * Math.sin(time * 70);
+      g.save(); g.translate(X(x), Y(y)); g.rotate(Math.atan2(-vy, vx)); g.scale(scale, scale);
+      const flat = (fill, ...p) => { g.fillStyle = fill; g.beginPath(); for (let i = 0; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]); g.closePath(); g.fill(); };
+      flat('#ff7a1a', -0.3, -0.1, -0.3, 0.1, -0.35 - flame, 0); flat('#ffe08a', -0.3, -0.05, -0.3, 0.05, -0.3 - flame * 0.5, 0);
+      flat(INK, -0.32, -0.2, -0.12, -0.08, -0.12, 0.08, -0.32, 0.2);
+      flat('#3a3d45', -0.3, -0.08, 0.16, -0.08, 0.16, 0.08, -0.3, 0.08); flat('#f5261b', 0.12, -0.12, 0.42, 0, 0.12, 0.12);
+      g.restore();
+    },
+  };
+}
+return { createGore };
+})();
+
 // ---- js/stage.js ----
 const $stage = (() => {
 // Draws the arena, the people, balls and everything that flies about, on one flat canvas.
 const { INK, TEAMS } = $colors;
+const { createGore } = $gore;
 
 const SKY = ['#bfe0ff', '#f4faff'], MOST = 420;
 
@@ -3370,7 +3683,7 @@ function createStage(canvas) {
     X, Y, get scale() { return scale; }, g,
     /** Mirrored, so that people who play on the right see themselves on the left. */
     set flipped(on) { flipped = on; }, get flipped() { return flipped; },
-    build(next, { menu = 0 } = {}) { map = next; inset = menu; bits = []; fit(); },
+    build(next, { menu = 0 } = {}) { map = next; inset = menu; bits = []; stage.gore.clear(); fit(); },
     shake(amount) { shake = Math.min(0.5, Math.max(shake, amount)); },
     /** Somebody bursts into pieces of their colour. */
     burst(x, y, shades, vx = 0, vy = 0, count = 46) {
@@ -3379,6 +3692,12 @@ function createStage(canvas) {
     dust(x, y, way = 0, count = 6, color = '#8fbdf3') { for (let i = 0; i < count; i++) add({ kind: 'dust', x: x + (Math.random() - 0.5) * 0.4, y: y + Math.random() * 0.1, vx: way * (2 + Math.random() * 4) + (Math.random() - 0.5) * 3, vy: Math.random() * 2.4, size: 0.07 + Math.random() * 0.12, life: 0.25 + Math.random() * 0.3, age: 0, color, turn: 0, spin: 0 }); },
     ring(x, y, size, color = INK) { add({ kind: 'ring', x, y, vx: 0, vy: 0, size, life: 0.28, age: 0, color, turn: 0, spin: 0 }); },
 
+    /** A rocket goes off. */
+    blast(x, y) {
+      add({ kind: 'flash', x, y, vx: 0, vy: 0, size: 2.6, life: 0.3, age: 0, turn: 0, spin: 0 });
+      stage.ring(x, y, 3.4, '#ff7a1a'); stage.ring(x, y, 2.2);
+      for (let i = 0; i < 46; i++) { const a = Math.random() * 6.3, v = 3 + Math.random() * 16; add({ kind: 'dust', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, size: 0.14 + Math.random() * 0.36, life: 0.3 + Math.random() * 0.6, age: 0, color: ['#ffd23e', '#ff7a1a', '#4a4d55', '#8a8f99'][i % 4], turn: Math.random() * 6, spin: 4 }); }
+    },
     begin(dt) {
       clock += dt; shake *= Math.exp(-9 * dt);
       if (dirty) paint();
@@ -3386,6 +3705,7 @@ function createStage(canvas) {
       const s = shake * scale * 0.5;
       g.drawImage(back, 0, 0);
       g.translate((Math.random() - 0.5) * s, (Math.random() - 0.5) * s);
+      stage.gore.step(dt, map); stage.gore.stains();
       for (const p of map.solids) if (p.pad) { // launch pads: arrows running up
         g.fillStyle = INK; g.fillRect(X(p.x), Y(p.y + p.h), p.w * scale, p.h * scale);
         for (let i = 0; i < 3; i++) { const k = (clock * 1.4 + i / 3) % 1, y = p.y + 0.35 + k * 1.5, m = p.x + p.w / 2; g.strokeStyle = `rgba(17,18,20,${0.55 * (1 - k)})`; g.lineWidth = scale * 0.12; g.beginPath(); g.moveTo(X(m - 0.4), Y(y)); g.lineTo(X(m), Y(y + 0.32)); g.lineTo(X(m + 0.4), Y(y)); g.stroke(); }
@@ -3420,10 +3740,12 @@ function createStage(canvas) {
       if (soccer) { g.strokeStyle = '#eef5ff'; g.lineWidth = Math.max(1, R * 0.09); g.beginPath(); for (let i = 0; i < 5; i++) { const a = spin + (i / 5) * 6.2832; g.moveTo(cx + Math.cos(a) * R * 0.42, cy + Math.sin(a) * R * 0.42); g.lineTo(cx + Math.cos(a) * R * 0.92, cy + Math.sin(a) * R * 0.92); } g.stroke(); }
     },
     end(dt) {
+      stage.gore.draw();
       bits = bits.filter((p) => (p.age += dt) < p.life);
       for (const p of bits) {
         const k = 1 - p.age / p.life;
         if (p.kind === 'ring') { g.strokeStyle = p.color; g.globalAlpha = k; g.lineWidth = scale * 0.1 * k + 1; g.beginPath(); g.arc(X(p.x), Y(p.y), scale * p.size * (0.5 + (1 - k)), 0, 7); g.stroke(); g.globalAlpha = 1; continue; }
+        if (p.kind === 'flash') { for (const [color, r] of [['#ff7a1a', 1], ['#ffd23e', 0.72], ['#ffffff', 0.45]]) { g.globalAlpha = k; g.fillStyle = color; g.beginPath(); for (let i = 0; i < 18; i++) { const a = (i / 18) * 6.2832, l = scale * p.size * r * (0.55 + 0.45 * (1 - k)) * (i % 2 ? 0.7 : 1); g.lineTo(X(p.x) + Math.cos(a) * l, Y(p.y) + Math.sin(a) * l); } g.closePath(); g.fill(); } g.globalAlpha = 1; continue; }
         if (p.kind === 'shard') { p.vy -= 30 * dt; if (p.y < p.size && p.vy < 0) { p.y = p.size; p.vy *= -0.35; p.vx *= 0.7; } } else { p.vx *= Math.exp(-4 * dt); }
         p.x += p.vx * dt; p.y += p.vy * dt; p.turn += p.spin * dt;
         const s = scale * p.size * (p.kind === 'shard' ? Math.min(1, k * 3) : k); g.fillStyle = p.color; g.beginPath();
@@ -3433,6 +3755,7 @@ function createStage(canvas) {
       g.setTransform(1, 0, 0, 1, 0, 0);
     },
   };
+  stage.gore = createGore(stage);
   addEventListener('resize', () => { if (map) fit(); });
   return stage;
 }
@@ -3441,6 +3764,7 @@ return { createStage };
 
 // ---- js/main.js ----
 const $main = (() => {
+const { createChat } = $chat;
 const { TEAMS } = $colors;
 const { Duel } = $duel;
 const { Figure } = $figure;
@@ -3456,6 +3780,7 @@ const { createMusic } = $music;
 const { cleanInvite, createClock, createNet, Track } = $net;
 const { fromFlags } = $rules_body;
 const { Bot } = $rules_bots;
+const { aimAt, RELOAD } = $rules_rockets;
 const { cleanName, MODES, Room } = $rules_room;
 const { createSound } = $sound;
 const { createStage } = $stage;
@@ -3485,6 +3810,7 @@ function press(code) {
   if (held.has(code)) return;
   held.add(code);
   if (duel) { if (code === 'Space') { const n = duel.mash(); if (n) { send({ t: 'act', k: 'mash', n }); sound.play('mash', 0.6); } } return; }
+  if (code === 'Space' && me.armed) { fire(); return; }
   if (code === 'Space' && mode?.shoves) shove();
   mode?.onPress?.(code);
 }
@@ -3497,6 +3823,7 @@ addEventListener('keydown', (e) => {
   if (!playing()) return;
   if (!/^F\d+$/.test(e.code)) e.preventDefault(); // Ctrl is slide, so no Ctrl+S, Ctrl+D and so on
   if (e.repeat) return;
+  if (e.code === 'KeyT') { if (!duel) chat.show(); return; }
   if (page.mode === 'lobby' && room?.host === myId) { // the lobby without a mouse
     const chosen = /^Digit\d$/.test(e.code) && Object.keys(MODES)[Number(e.code[5]) - 1];
     if (e.code === 'Enter') { send({ t: 'start' }); return; }
@@ -3518,7 +3845,7 @@ async function goFull() {
 addEventListener('beforeunload', (e) => { if (page.screen === 'game') e.preventDefault(); });
 
 function setPaused(on) {
-  if (on) { page.paused = ''; releaseAll(); } else { delete page.paused; document.activeElement?.blur(); }
+  if (on) { page.paused = ''; releaseAll(); chat.close(); } else { delete page.paused; document.activeElement?.blur(); }
   if (on) $('resume').focus();
   $('end-match').hidden = page.mode === 'lobby' || room?.host !== myId;
 }
@@ -3534,6 +3861,7 @@ function view(id) {
   return v;
 }
 const send = (message) => net?.send(message);
+const chat = createChat({ send: (text) => send({ t: 'chat', text }), opened: releaseAll });
 
 function onMessage(m) {
   switch (m.t) {
@@ -3544,10 +3872,12 @@ function onMessage(m) {
     case 'state':
       clock.heard(m.time); lastState = m;
       for (const [id, p] of Object.entries(m.players)) { const v = view(id); v.track.push(m.time, p.slice(0, 4)); v.flags = p[4]; }
+      for (const v of players.values()) { v.dead = Boolean(m.dead?.includes(v.id)); v.armed = Boolean(m.guns?.includes(v.id)); if (v.me) me.armed = v.armed; }
+      flying(m);
       if (duel) { if (m.duel) duel.told(duel.turned ? [m.duel[1], m.duel[0]] : m.duel); break; } // everything stands still
       mode?.onState?.(m.mode, m.mine ?? null, m.time);
       break;
-    case 'ev': if (m.k === 'shove' || m.k === 'shoved') shoved(m); else mode?.onEvent?.(m); break;
+    case 'ev': if (m.k === 'shove' || m.k === 'shoved') shoved(m); else if (m.k === 'rocket') launched(m); else if (m.k === 'boom') boom(m); else mode?.onEvent?.(m); break;
     case 'duel': grapple(m); break;
     case 'dueled': grappled(m); break;
     case 'warp': me.warpTo(m); break;
@@ -3555,6 +3885,53 @@ function onMessage(m) {
     case 'ctl': me.ctl = m; break;
     case 'over': finished(m); break;
     case 'say': hud.notice(m.text); break;
+    case 'chat': if (m.id) { chat.add(m.name, m.text, view(m.id).shades.dark); if (m.id !== myId) sound.play('chat'); } else chat.add(null, m.text); break;
+  }
+}
+// ---- The rocket launcher, the same in every mode. The rules are in rules/rockets.js ----
+const rockets = new Map(); // number -> { x, y, vx, vy, smoke }
+let fireReady = 0;
+/** Where this person's launcher points: at the nearest one in front, but it gives nobody away in prop hunt. */
+function aim(v) {
+  if (page.mode === 'prophunt' || !v.draw) return 0;
+  const { team } = v, out = lastState?.mode?.in, pair = page.mode === 'tag' && lastState?.mode ? [lastState.mode.it, lastState.mode.run] : null;
+  return aimAt(v.draw, [...players.values()].filter((q) => q !== v && !q.dead && q.draw && !(team && q.team === team) && (!out || out.includes(q.id)) && (!pair || pair.includes(q.id))).map((q) => q.draw), map);
+}
+function fire() {
+  const t = performance.now(), v = players.get(myId);
+  if (over || t < fireReady || !v || me.body.down > 0) return;
+  fireReady = t + RELOAD * 1000 + 20;
+  send({ t: 'act', k: 'fire', a: aim({ ...v, draw: me.body }), f: me.body.face });
+}
+function launched(m) {
+  const d = players.get(m.id)?.draw;
+  sound.play('rocket', m.id === myId ? 1 : 0.6);
+  if (d) stage.dust(d.x - d.face * 0.6, d.y + 1.4, -d.face, 12, '#8a8f99');
+  if (m.id === myId) stage.shake(0.15);
+}
+function flying(m) {
+  const ago = Math.min(0.2, Math.max(0, clock.server() - m.time)), there = new Set();
+  for (const [id, x, y, vx, vy] of m.rockets ?? []) { there.add(id); if (!rockets.has(id)) rockets.set(id, { x: x + vx * ago, y: y + vy * ago, vx, vy, smoke: 0 }); }
+  for (const id of rockets.keys()) if (!there.has(id)) rockets.delete(id);
+}
+function boom(m) {
+  rockets.delete(m.r);
+  const by = players.get(m.by)?.name ?? 'Someone', near = m.hit.some(([id]) => id === myId);
+  stage.blast(m.x, m.y); stage.shake(0.5); sound.play('boom');
+  if (m.hit.length) sound.play('splat');
+  for (const [id, x, y] of m.hit) {
+    const v = view(id);
+    stage.gore.burst(x, y, v.shades, m.x, m.y);
+    v.dead = true; v.goneUntil = performance.now() + 150; // others are shown a moment late
+    hud.feed(`${by} blew up ${v.name}`);
+  }
+  if (near) hud.banner('You were blown up!', `By ${by}`, 1.7); else if (m.by === myId && m.hit.length) hud.banner(m.hit.length > 1 ? `${m.hit.length} at once!` : 'Boom!', '', 0.8);
+}
+function drawRockets(dt, time) {
+  for (const r of rockets.values()) {
+    r.x += r.vx * dt; r.y += r.vy * dt;
+    if ((r.smoke += dt) > 0.012) { r.smoke = 0; stage.dust(r.x - r.vx * 0.02, r.y - r.vy * 0.02, 0, 1, Math.random() < 0.3 ? '#ff7a1a' : '#a7adb8'); }
+    stage.gore.rocket(r.x, r.y, r.vx, r.vy, time);
   }
 }
 // ---- Shoving and grapples, the same in every mode ----
@@ -3575,6 +3952,7 @@ function shoved(m) {
 }
 function grapple(m) {
   const turned = m.b === myId || (m.a !== myId && stage.flipped), side = (id) => { const v = view(id); return { name: v.name, shades: v.shades, me: id === myId }; };
+  if (m.a === myId || m.b === myId) chat.close(); // Space is needed now
   duel = Object.assign(new Duel(side(turned ? m.b : m.a), side(turned ? m.a : m.b)), { turned });
   sound.play('grapple');
 }
@@ -3606,6 +3984,8 @@ function begin(m) {
 function endMode() {
   mode?.dispose?.();
   mode = duel = null; lastState = null;
+  rockets.clear(); me.armed = false;
+  for (const v of players.values()) v.dead = v.armed = false;
 }
 function finished(m) {
   over = true;
@@ -3675,7 +4055,7 @@ function leave(message) {
   page.screen = 'menu'; delete page.paused; delete page.mode;
   held.clear();
   if (document.fullscreenElement) document.exitFullscreen();
-  hud.reset();
+  hud.reset(); chat.clear();
   if (message) hud.notice(message);
   showMenuScene();
 }
@@ -3820,13 +4200,15 @@ function frame(t) {
         if (was?.wall && !v.draw.wall && v.draw.vy > 9) stage.dust(v.draw.x, v.draw.y + 0.7, v.draw.face, 7); else if (was && !was.flip && v.draw.flip) stage.dust(v.draw.x, v.draw.y, 0, 7); else if (was && !was.slide && v.draw.slide) stage.dust(v.draw.x, v.draw.y, -v.draw.face, 7);
       }
       if (map.dive) v.draw.dive = true;
+      v.figure.gun = v.armed && !over ? aim(v) : null;
       if (!duel) v.figure.update(dt, v.draw);
     }
     try { if (!duel) mode?.update?.(dt); } catch (error) { console.error(error); }
     const order = [...players.values()].sort((a, b) => a.me - b.me);
     try { mode?.behind?.(duel ? 0 : dt); } catch (error) { console.error(error); }
-    const hidden = (v) => mode?.hides?.(v);
+    const hidden = (v) => v.dead || t < (v.goneUntil ?? 0) || mode?.hides?.(v);
     for (const v of order) if (!hidden(v)) stage.person(v);
+    drawRockets(duel ? 0 : dt, time);
     try { mode?.draw?.(duel ? 0 : dt); } catch (error) { console.error(error); }
     for (const v of order) if (!hidden(v)) stage.name(v);
     if (me.draw && !hidden(ctx.self ?? {}) && !(page.mode === 'tag' && lastState?.mode?.it === myId)) stage.you(me.draw);
